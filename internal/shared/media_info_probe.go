@@ -45,8 +45,9 @@ func rdFormatMediaInfo(data *realdebrid.GetMediaInfoData) *media_info.MediaInfo 
 
 	for _, a := range data.GetAudios() {
 		aud := media_info.MediaInfoAudio{
-			Codec:    a.Codec,
-			Language: a.LangISO,
+			Codec:      a.Codec,
+			Language:   a.LangISO,
+			SampleRate: a.Sampling,
 		}
 		if a.Channels == 2.0 {
 			aud.Channels = 2
