@@ -108,12 +108,19 @@ type fileResponse struct {
 	File  transferFile `json:"file"`
 }
 
+type checkItemFile struct {
+	Index *int   `json:"index"`
+	Path  string `json:"path"`
+	Size  int64  `json:"size"`
+}
+
 type checkItem struct {
-	Known bool    `json:"known"`
-	Ready bool    `json:"ready"`
-	Id    *string `json:"id"`
-	Name  *string `json:"name"`
-	Size  int64   `json:"size"`
+	Known bool            `json:"known"`
+	Ready bool            `json:"ready"`
+	Id    *string         `json:"id"`
+	Name  *string         `json:"name"`
+	Size  int64           `json:"size"`
+	Files []checkItemFile `json:"files"` // only with files=1, empty if unknown
 }
 
 type checkResponse struct {

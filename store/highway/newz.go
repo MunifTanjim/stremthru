@@ -114,7 +114,7 @@ func (s *StoreClient) CheckNewz(params *store.CheckNewzParams) (*store.CheckNewz
 	results := map[string]checkItem{}
 	if len(hashes) > 0 {
 		var err error
-		results, err = s.checkHashes(params.Ctx, "usenet", hashes)
+		results, err = s.checkHashes(params.Ctx, "usenet", hashes, false)
 		if err != nil {
 			return nil, err
 		}
@@ -251,7 +251,7 @@ func (s *StoreClient) RemoveNewz(params *store.RemoveNewzParams) (*store.RemoveN
 	if err == nil && !response.Removed && response.Reason != "not_owner" && id.isQueued() && id.hash != "" {
 		// The queued NZB may have started in the meantime.
 		var results map[string]checkItem
-		results, err = s.checkHashes(params.Ctx, "usenet", []string{id.hash})
+		results, err = s.checkHashes(params.Ctx, "usenet", []string{id.hash}, false)
 		if r, ok := results[id.hash]; err == nil && ok && r.Id != nil {
 			response, err = s.remove(params.Ctx, transferId{id: *r.Id, service: "usenet"})
 		}

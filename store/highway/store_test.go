@@ -247,6 +247,41 @@ func TestErrorMapping(t *testing.T) {
 	}
 }
 
+func TestCheckHashesWithFiles(t *testing.T) {
+	s, requests := testStore(t, func(w http.ResponseWriter, r *http.Request) {
+		files := ""
+		if r.URL.Query().Get("files") == "1" {
+			files = `,"files":[{"path":"Show S01/Sub/E01.mkv","size":100,"index":3},{"path":"E02.mkv","size":50,"index":null}]`
+		}
+		writeJSON(w, 200, `{"service":"torrent","results":{"`+testHash+`":{"known":true,"ready":true,"id":null,"name":"Show S01","size":150`+files+`}}}`)
+	})
+	results, err := s.checkHashes(ctx(), "torrent", []string{testHash}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := toCheckedMagnetFiles(results[testHash].Files)
+	if len(files) != 2 {
+		t.Fatalf("files = %+v", files)
+	}
+	if f := files[0]; f.Idx != 3 || f.Path != "/Sub/E01.mkv" || f.Name != "E01.mkv" || f.Size != 100 || f.Source != string(store.StoreCodeHighWay) || f.Link != "" {
+		t.Fatalf("file 0 = %+v", f)
+	}
+	if f := files[1]; f.Idx != -1 || f.Path != "/E02.mkv" || f.Name != "E02.mkv" || f.Size != 50 {
+		t.Fatalf("file 1 = %+v", f)
+	}
+
+	results, err = s.checkHashes(ctx(), "torrent", []string{testHash}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files := toCheckedMagnetFiles(results[testHash].Files); files == nil || len(files) != 0 {
+		t.Fatalf("files without files=1 = %+v", files)
+	}
+	if strings.Contains((*requests)[1], "files=") {
+		t.Fatalf("requests = %v", *requests)
+	}
+}
+
 func TestCheckHashesBatches(t *testing.T) {
 	batches := 0
 	s, _ := testStore(t, func(w http.ResponseWriter, r *http.Request) {
@@ -265,7 +300,7 @@ func TestCheckHashesBatches(t *testing.T) {
 	for i := range hashes {
 		hashes[i] = strings.Repeat("0", 37) + string(rune('a'+i%6)) + string(rune('a'+i/6%6)) + string(rune('a'+i/36%6))
 	}
-	results, err := s.checkHashes(ctx(), "torrent", hashes)
+	results, err := s.checkHashes(ctx(), "torrent", hashes, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/MunifTanjim/stremthru/core"
 	"github.com/MunifTanjim/stremthru/internal/buddy"
+	"github.com/MunifTanjim/stremthru/internal/torrent_stream"
 	"github.com/MunifTanjim/stremthru/internal/util"
 	"github.com/MunifTanjim/stremthru/store"
 	"github.com/MunifTanjim/stremthru/store/stats"
@@ -155,29 +156,41 @@ func toMagnetFiles(t *transfer) []store.MagnetFile {
 	if t.State != "completed" {
 		return files
 	}
-	source := string(store.StoreCodeHighWay)
 	for _, f := range t.Files {
 		if f.Partial {
 			continue
 		}
-		idx := -1
-		if f.Index != nil {
-			idx = *f.Index
-		}
-		path := "/" + strings.TrimPrefix(f.Path, "/")
-		if strings.Contains(strings.Trim(f.Path, "/"), "/") {
-			path, _ = util.RemoveRootFolderFromPath(f.Path)
-		}
-		files = append(files, store.MagnetFile{
-			Idx:    idx,
-			Link:   LockedFileLink("").Create(t.Id, f.Id),
-			Path:   path,
-			Name:   f.Path[strings.LastIndex(f.Path, "/")+1:],
-			Size:   f.Size,
-			Source: source,
-		})
+		file := toMagnetFile(f.Index, f.Path, f.Size)
+		file.Link = LockedFileLink("").Create(t.Id, f.Id)
+		files = append(files, file)
 	}
 	return files
+}
+
+func toCheckedMagnetFiles(checked []checkItemFile) []store.MagnetFile {
+	files := make([]store.MagnetFile, 0, len(checked))
+	for _, f := range checked {
+		files = append(files, toMagnetFile(f.Index, f.Path, f.Size))
+	}
+	return files
+}
+
+func toMagnetFile(index *int, filePath string, size int64) store.MagnetFile {
+	idx := -1
+	if index != nil {
+		idx = *index
+	}
+	path := "/" + strings.TrimPrefix(filePath, "/")
+	if strings.Contains(strings.Trim(filePath, "/"), "/") {
+		path, _ = util.RemoveRootFolderFromPath(filePath)
+	}
+	return store.MagnetFile{
+		Idx:    idx,
+		Path:   path,
+		Name:   filePath[strings.LastIndex(filePath, "/")+1:],
+		Size:   size,
+		Source: string(store.StoreCodeHighWay),
+	}
 }
 
 func toTime(unix *int64) time.Time {
@@ -220,7 +233,7 @@ func (s *StoreClient) GetUser(params *store.GetUserParams) (*store.User, error) 
 
 // ---------------------------------------------------------------------------------------- check
 
-func (s *StoreClient) checkHashes(ctx store.Ctx, service string, hashes []string) (map[string]checkItem, error) {
+func (s *StoreClient) checkHashes(ctx store.Ctx, service string, hashes []string, withFiles bool) (map[string]checkItem, error) {
 	results := map[string]checkItem{}
 	stat := "check_torz"
 	if service == "usenet" {
@@ -230,6 +243,9 @@ func (s *StoreClient) checkHashes(ctx store.Ctx, service string, hashes []string
 		batch := hashes[i:min(i+checkBatchSize, len(hashes))]
 		reqCtx := ctx
 		reqCtx.Query = &url.Values{"service": {service}, "check": {strings.Join(batch, ",")}}
+		if withFiles {
+			reqCtx.Query.Set("files", "1")
+		}
 		response := &checkResponse{}
 		start := time.Now()
 		_, err := s.client.Request(http.MethodGet, &reqCtx, response)
@@ -286,7 +302,7 @@ func (s *StoreClient) CheckMagnet(params *store.CheckMagnetParams) (*store.Check
 
 	resultByHash := map[string]checkItem{}
 	if len(missingHashes) > 0 {
-		resultByHash, err = s.checkHashes(params.Ctx, "torrent", missingHashes)
+		resultByHash, err = s.checkHashes(params.Ctx, "torrent", missingHashes, true)
 		if err != nil {
 			return nil, err
 		}
@@ -315,11 +331,22 @@ func (s *StoreClient) CheckMagnet(params *store.CheckMagnetParams) (*store.Check
 			if r.Name != nil {
 				item.Name = *r.Name
 			}
-			tInfos = append(tInfos, buddy.TorrentInfoInput{
+			tInfo := buddy.TorrentInfoInput{
 				Hash:         hash,
 				TorrentTitle: item.Name,
 				Size:         r.Size,
-			})
+			}
+			item.Files = toCheckedMagnetFiles(r.Files)
+			for _, f := range item.Files {
+				tInfo.Files = append(tInfo.Files, torrent_stream.File{
+					Idx:    f.Idx,
+					Path:   f.Path,
+					Name:   f.Name,
+					Size:   f.Size,
+					Source: f.Source,
+				})
+			}
+			tInfos = append(tInfos, tInfo)
 		}
 		result.Items = append(result.Items, item)
 	}
@@ -399,7 +426,7 @@ func (s *StoreClient) fetchTransfer(ctx store.Ctx, id transferId) (*transfer, er
 	response := &transferResponse{}
 	_, err := s.client.Request(http.MethodGet, &reqCtx, response)
 	if err != nil && id.isQueued() && id.hash != "" && isNotFound(err) {
-		results, checkErr := s.checkHashes(ctx, id.serviceName(), []string{id.hash})
+		results, checkErr := s.checkHashes(ctx, id.serviceName(), []string{id.hash}, false)
 		if checkErr != nil {
 			return nil, checkErr
 		}
@@ -499,7 +526,7 @@ func (s *StoreClient) RemoveMagnet(params *store.RemoveMagnetParams) (*store.Rem
 	if err == nil && !response.Removed && response.Reason != "not_owner" && id.isQueued() && id.hash != "" {
 		// The queued transfer may have started in the meantime.
 		var results map[string]checkItem
-		results, err = s.checkHashes(params.Ctx, "torrent", []string{id.hash})
+		results, err = s.checkHashes(params.Ctx, "torrent", []string{id.hash}, false)
 		if r, ok := results[id.hash]; err == nil && ok && r.Id != nil {
 			response, err = s.remove(params.Ctx, transferId{id: *r.Id})
 		}
