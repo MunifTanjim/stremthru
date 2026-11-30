@@ -3,6 +3,7 @@ package media_info
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,25 +13,30 @@ import (
 	"gopkg.in/vansante/go-ffprobe.v2"
 )
 
-const Version = 1
+const Version = 2
 
 type MediaInfoStreamLanger interface {
 	Lang() string
 }
 
 type MediaInfoVideo struct {
-	Codec  string   `json:"codec,omitempty"`
-	HDR    []string `json:"hdr,omitempty"`
-	Height int      `json:"h,omitempty"`
-	Width  int      `json:"w,omitempty"`
+	BitDepth int      `json:"bit_depth,omitempty"`
+	Codec    string   `json:"codec,omitempty"`
+	HDR      []string `json:"hdr,omitempty"`
+	Height   int      `json:"h,omitempty"`
+	Index    *int     `json:"index,omitempty"`
+	Width    int      `json:"w,omitempty"`
 }
 
 type MediaInfoAudio struct {
+	BitRate       int64  `json:"br,omitempty"`
 	ChannelLayout string `json:"ch_layout,omitempty"`
 	Channels      int    `json:"ch,omitempty"`
 	Codec         string `json:"codec,omitempty"`
+	Index         *int   `json:"index,omitempty"`
 	Language      string `json:"lang,omitempty"`
 	Profile       string `json:"profile,omitempty"`
+	SampleRate    int    `json:"sample_rate,omitempty"`
 	Title         string `json:"title,omitempty"`
 
 	Commentary      bool `json:"commentary,omitempty"`
@@ -71,6 +77,7 @@ func (aud *MediaInfoAudio) Channel() string {
 
 type MediaInfoSubtitle struct {
 	Codec    string `json:"codec,omitempty"`
+	Index    *int   `json:"index,omitempty"`
 	Language string `json:"lang,omitempty"`
 	Title    string `json:"title,omitempty"`
 
@@ -136,9 +143,30 @@ func (mi *MediaInfo) ShouldOverwrite(existing *MediaInfo) bool {
 		if existing.Version < 1 {
 			return true
 		}
-		return false
+		return mi.Source == "" && existing.Version < Version
 	}
 	return mi.Source == ""
+}
+
+var pixFmtBitDepthRegex = regexp.MustCompile(`p(\d+)(?:le|be)$`)
+
+// 0 for 8-bit: only higher depths are named in the pixel format, e.g. yuv420p10le
+func detectBitDepth(stream *ffprobe.Stream) int {
+	if m := pixFmtBitDepthRegex.FindStringSubmatch(stream.PixFmt); m != nil {
+		return util.SafeParseInt(m[1], 0)
+	}
+	return 0
+}
+
+// mkvmerge's BPS statistics tag is preferred: for VBR/lossless streams in
+// Matroska ffprobe reports no bit_rate, or only the core's (DTS-HD MA).
+func detectAudioBitRate(stream *ffprobe.Stream) int64 {
+	for _, tag := range []string{"BPS", "BPS-eng"} {
+		if br, err := stream.TagList.GetInt(tag); err == nil && br > 0 {
+			return br
+		}
+	}
+	return util.SafeParseInt[int64](stream.BitRate, 0)
 }
 
 func detectHDR(stream *ffprobe.Stream) []string {
@@ -194,24 +222,29 @@ func Probe(ctx context.Context, url string) (*MediaInfo, error) {
 	mi := MediaInfo{}
 
 	for _, stream := range data.StreamType(ffprobe.StreamVideo) {
-		if mi.Video != nil {
+		if mi.Video != nil || stream.Disposition.AttachedPic == 1 {
 			continue
 		}
 		video := &MediaInfoVideo{
-			Codec:  stream.CodecName,
-			HDR:    detectHDR(&stream),
-			Height: stream.Height,
-			Width:  stream.Width,
+			BitDepth: detectBitDepth(&stream),
+			Codec:    stream.CodecName,
+			HDR:      detectHDR(&stream),
+			Height:   stream.Height,
+			Index:    &stream.Index,
+			Width:    stream.Width,
 		}
 		mi.Video = video
 	}
 	for _, stream := range data.StreamType(ffprobe.StreamAudio) {
 		mi.Audio = append(mi.Audio, MediaInfoAudio{
+			BitRate:       detectAudioBitRate(&stream),
 			ChannelLayout: stream.ChannelLayout,
 			Channels:      stream.Channels,
 			Codec:         stream.CodecName,
+			Index:         &stream.Index,
 			Language:      getTagString(&stream, "language"),
 			Profile:       stream.Profile,
+			SampleRate:    util.SafeParseInt(stream.SampleRate, 0),
 			Title:         getTagString(&stream, "title"),
 
 			Commentary:      stream.Disposition.Comment == 1,
@@ -225,6 +258,7 @@ func Probe(ctx context.Context, url string) (*MediaInfo, error) {
 	for _, stream := range data.StreamType(ffprobe.StreamSubtitle) {
 		mi.Subtitle = append(mi.Subtitle, MediaInfoSubtitle{
 			Codec:    stream.CodecName,
+			Index:    &stream.Index,
 			Language: getTagString(&stream, "language"),
 			Title:    getTagString(&stream, "title"),
 
