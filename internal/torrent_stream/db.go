@@ -485,7 +485,8 @@ var query_record_cond_should_update_mi = fmt.Sprintf(
 	Column.MediaInfo, Column.MediaInfo, Column.MediaInfo, Column.MediaInfo,
 )
 var query_record_cond_should_update_src = fmt.Sprintf(
-	`((%s OR %s) AND (EXCLUDED.%s != 'mfn' OR ts.%s = 'mfn') AND EXCLUDED.%s != '')`,
+	`(ts.%s != EXCLUDED.%s AND (%s OR %s) AND (EXCLUDED.%s != 'mfn' OR ts.%s = 'mfn') AND EXCLUDED.%s != '')`,
+	Column.Source, Column.Source,
 	query_record_cond_new_source_is_dht_or_tor, query_record_cond_old_source_is_not_dht_or_tor,
 	Column.Source, Column.Source,
 	Column.Source,
