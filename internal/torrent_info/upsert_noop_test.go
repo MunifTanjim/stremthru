@@ -3,6 +3,7 @@ package torrent_info
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MunifTanjim/stremthru/internal/db"
 	ts "github.com/MunifTanjim/stremthru/internal/torrent_stream"
@@ -23,7 +24,8 @@ type upsertRow struct {
 // returns the number of rows SQLite inserted or updated.
 func execUpsert(t *testing.T, r upsertRow) int64 {
 	t.Helper()
-	res, err := db.Exec(get_upsert_query(1), r.hash, r.title, r.size, r.indexer, r.source, r.category, r.seeders, r.leechers, r.private)
+	args := append([]any{r.hash, r.title, r.size, r.indexer, r.source, r.category, r.seeders, r.leechers, r.private}, upsertConflictArgs()...)
+	res, err := db.Exec(get_upsert_query(1), args...)
 	require.NoError(t, err)
 	n, err := res.RowsAffected()
 	require.NoError(t, err)
@@ -236,6 +238,53 @@ func TestUpsertIgnoresMediaFusion(t *testing.T) {
 	assert.Equal(t, 0, count, "torrent_stream rows")
 }
 
+func TestUpsertSeedersRules(t *testing.T) {
+	ageRow := func(t *testing.T, hash string, d time.Duration) {
+		t.Helper()
+		_, err := db.Exec("UPDATE torrent_info SET updated_at = updated_at - ? WHERE hash = ?", int64(d.Seconds()), hash)
+		require.NoError(t, err)
+	}
+
+	for _, tc := range []struct {
+		name        string
+		from, to    string
+		fromSeeders int
+		age         time.Duration
+		wantWrite   bool
+		wantSeeders int
+	}{
+		{"tio sets missing", "tio", "tio", 0, 0, true, 20},
+		{"tio never updates", "tio", "tio", 10, 24 * time.Hour, false, 10},
+		{"other source sets missing", "pm", "ato", 0, 0, true, 20},
+		{"other source never updates", "ixr", "ato", 10, 24 * time.Hour, false, 10},
+		{"tio replaces ixr source but not seeders", "ixr", "tio", 10, 24 * time.Hour, true, 10},
+		{"ixr sets missing", "ixr", "ixr", 0, 0, true, 20},
+		{"ixr waits 6h", "ixr", "ixr", 10, 5 * time.Hour, false, 10},
+		{"ixr updates after 6h", "ixr", "ixr", 10, 7 * time.Hour, true, 20},
+		{"ixr updates tio after 6h", "tio", "ixr", 10, 7 * time.Hour, true, 20},
+		{"dht updates at once", "dht", "dht", 10, 0, true, 20},
+		{"ixr never updates dht", "dht", "ixr", 10, 7 * time.Hour, false, 10},
+		{"ixr sets missing on dht", "dht", "ixr", 0, 0, true, 20},
+		{"tio sets missing on dht", "dht", "tio", 0, 0, true, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTestDB(t)
+			row := upsertRow{hash: strings.Repeat("7", 40), title: "Title A", size: 1234, source: tc.from, seeders: tc.fromSeeders}
+			require.EqualValues(t, 1, execUpsert(t, row))
+			ageRow(t, row.hash, tc.age)
+
+			row.source = tc.to
+			row.seeders = 20
+			want := int64(0)
+			if tc.wantWrite {
+				want = 1
+			}
+			assert.Equal(t, want, execUpsert(t, row))
+			assert.Equal(t, tc.wantSeeders, queryTorrentInfo(t, row.hash).seeders)
+		})
+	}
+}
+
 func TestUpsertIndexerIsSetOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name, from, to string
@@ -261,4 +310,29 @@ func TestUpsertIndexerIsSetOnce(t *testing.T) {
 			assert.Equal(t, tc.wantIndexer, queryTorrentInfo(t, row.hash).indexer)
 		})
 	}
+}
+
+func TestUpsertParsedKeepsUpdatedAt(t *testing.T) {
+	setupTestDB(t)
+	row := upsertRow{hash: strings.Repeat("9", 40), title: "Some Movie 2024 1080p", size: 1234, source: "ixr", seeders: 10}
+	require.EqualValues(t, 1, execUpsert(t, row))
+	_, err := db.Exec("UPDATE torrent_info SET updated_at = updated_at - ? WHERE hash = ?", int64((7 * time.Hour).Seconds()), row.hash)
+	require.NoError(t, err)
+
+	queryUpdatedAt := func() time.Time {
+		var uat db.Timestamp
+		require.NoError(t, db.QueryRow("SELECT updated_at FROM torrent_info WHERE hash = ?", row.hash).Scan(&uat))
+		return uat.Time
+	}
+	before := queryUpdatedAt()
+
+	tInfo := &TorrentInfo{Hash: row.hash, TorrentTitle: row.title, Source: row.source, Size: row.size, CreatedAt: db.Timestamp{Time: time.Now()}, UpdatedAt: db.Timestamp{Time: time.Now()}}
+	require.NoError(t, tInfo.Parse())
+	require.NoError(t, UpsertParsed([]*TorrentInfo{tInfo}))
+	assert.True(t, before.Equal(queryUpdatedAt()), "parse must not change updated_at")
+
+	// The 6h ixr seeders window must still be open after the parse.
+	row.seeders = 20
+	assert.EqualValues(t, 1, execUpsert(t, row))
+	assert.Equal(t, 20, queryTorrentInfo(t, row.hash).seeders)
 }
