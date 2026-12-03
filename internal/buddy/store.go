@@ -17,10 +17,6 @@ import (
 	"github.com/MunifTanjim/stremthru/store"
 )
 
-var Buddy = NewAPIClient(&APIClientConfig{
-	BaseURL: config.BuddyURL,
-})
-
 var buddyLog = logger.Scoped("buddy")
 
 var Peer = peer.NewAPIClient(&peer.APIClientConfig{
@@ -63,23 +59,6 @@ func TrackMagnet(s store.Store, hash string, name string, size int64, private bo
 		Private:      private,
 	}}, tInfoCategory, storeCode != store.StoreCodeRealDebrid); err != nil {
 		buddyLog.Error("failed to track magnet", "store.name", s.GetName(), "hash", hash, "error", core.PackError(err))
-	}
-
-	if config.HasBuddy {
-		go func() {
-			params := &TrackMagnetCacheParams{
-				Store:     s.GetName(),
-				Hash:      hash,
-				Files:     files,
-				CacheMiss: cacheMiss,
-			}
-			start := time.Now()
-			if _, err := Buddy.TrackMagnetCache(params); err != nil {
-				buddyLog.Error("failed to track magnet cache", "store.name", s.GetName(), "hash", hash, "error", core.PackError(err), "duration", time.Since(start))
-			} else {
-				buddyLog.Info("track magnet cache", "store.name", s.GetName(), "hash", hash, "duration", time.Since(start))
-			}
-		}()
 	}
 
 	if config.HasPeer && config.PeerAuthToken != "" {
@@ -132,19 +111,6 @@ func BulkTrackMagnet(s store.Store, tInfos []TorrentInfoInput, cached map[string
 	}
 	magnet_cache.BulkTouch(s.GetName().Code(), filesByHash, cached, true)
 	go torrent_info.Upsert(tInfos, tInfoCategory, storeCode != store.StoreCodeRealDebrid)
-
-	if config.HasBuddy {
-		params := &TrackMagnetCacheParams{
-			Store:       s.GetName(),
-			FilesByHash: filesByHash,
-		}
-		start := time.Now()
-		if _, err := Buddy.TrackMagnetCache(params); err != nil {
-			buddyLog.Error("failed to bulk track magnet cache", "error", core.PackError(err), "hash_count", len(tInfos), "store.name", s.GetName(), "duration", time.Since(start))
-		} else {
-			buddyLog.Info("bulk track magnet cache", "hash_count", len(tInfos), "store.name", s.GetName(), "duration", time.Since(start))
-		}
-	}
 
 	if config.HasPeer && config.PeerAuthToken != "" {
 		params := &peer.TrackMagnetParams{
@@ -211,70 +177,6 @@ func CheckMagnet(s store.Store, hashes []string, storeToken string, clientIp str
 
 	if len(staleOrMissingHashes) == 0 {
 		return data, nil
-	}
-
-	if config.HasBuddy {
-		params := &CheckMagnetCacheParams{
-			Store:    s.GetName(),
-			Hashes:   staleOrMissingHashes,
-			ClientIP: clientIp,
-		}
-		params.SId = sid
-		start := time.Now()
-		res, err := Buddy.CheckMagnetCache(params)
-		duration := time.Since(start)
-		if err != nil {
-			buddyLog.Error("failed to check magnet", "store.name", s.GetName(), "error", core.PackError(err), "duration", duration)
-			return data, nil
-		} else {
-			buddyLog.Info("check magnet", "store.name", s.GetName(), "hash_count", len(staleOrMissingHashes), "duration", duration)
-			filesByHash := map[string]torrent_stream.Files{}
-			cached := map[string]bool{}
-			for _, item := range res.Data.Items {
-				res_item := store.CheckMagnetDataItem{
-					Hash:   item.Hash,
-					Magnet: item.Magnet,
-					Status: item.Status,
-				}
-				res_files := []store.MagnetFile{}
-				files := torrent_stream.Files{}
-				if item.Status == store.MagnetStatusCached {
-					cached[item.Hash] = true
-					seenByName := map[string]struct{}{}
-					for _, f := range item.Files {
-						key := f.Path
-						if key == "" {
-							key = f.Name
-						}
-						if _, seen := seenByName[key]; seen {
-							buddyLog.Info("found duplicate file", "hash", item.Hash, "filename", f.Name)
-							continue
-						}
-						seenByName[key] = struct{}{}
-						res_files = append(res_files, store.MagnetFile{
-							Idx:    f.Idx,
-							Path:   f.Path,
-							Name:   f.Name,
-							Size:   f.Size,
-							Source: f.Source,
-						})
-						files = append(files, torrent_stream.File{
-							Idx:    f.Idx,
-							Path:   f.Path,
-							Name:   f.Name,
-							Size:   f.Size,
-							SId:    f.SId,
-							Source: f.Source,
-						})
-					}
-				}
-				res_item.Files = res_files
-				data.Items = append(data.Items, res_item)
-				filesByHash[item.Hash] = files
-			}
-			go magnet_cache.BulkTouch(s.GetName().Code(), filesByHash, cached, false)
-			return data, nil
-		}
 	}
 
 	if checkPeer && config.HasPeer {

@@ -43,11 +43,9 @@ type ConfigIntegration = {
 };
 
 type ConfigNetwork = {
-  buddy_url?: string;
   machine_ip: string;
   peer_flags?: string;
   peer_url?: string;
-  pull_peer_url?: string;
   tunnel_ips?: Record<string, string>;
 };
 
