@@ -115,3 +115,61 @@ func TestRecordWritesWhenSourceChanged(t *testing.T) {
 	row.source = "pm"
 	assert.EqualValues(t, 0, execRecord(t, row), "dht must not be replaced by pm")
 }
+
+func TestRecordSourcePrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		from, to string
+		replaced bool
+	}{
+		{"pm", "tb", false},
+		{"rd", "pm", false},
+		{"pm", "rd", false},
+		{"tor", "pm", false},
+		{"dht", "tor", false},
+		{"tor", "dht", true},
+		{"pm", "tor", true},
+		{"pm", "dht", true},
+		{"mfn", "pm", true},
+		{"mfn", "tor", true},
+		{"", "pm", true},
+	} {
+		t.Run(tc.from+"->"+tc.to, func(t *testing.T) {
+			setupTestDB(t)
+			row := recordRow{hash: strings.Repeat("d", 40), path: "/Some.Movie.mkv", idx: -1, size: 1234, sid: "*", source: tc.from}
+			require.EqualValues(t, 1, execRecord(t, row))
+
+			row.source = tc.to
+			want, wantSrc := int64(0), tc.from
+			if tc.replaced {
+				want, wantSrc = 1, tc.to
+			}
+			assert.Equal(t, want, execRecord(t, row))
+
+			var src string
+			require.NoError(t, db.QueryRow("SELECT src FROM torrent_stream WHERE h = ? AND p = ?", row.hash, row.path).Scan(&src))
+			assert.Equal(t, wantSrc, src)
+		})
+	}
+}
+
+func TestRecordIgnoresMediaFusion(t *testing.T) {
+	setupTestDB(t)
+
+	hash := strings.Repeat("e", 40)
+	require.NoError(t, Record([]InsertData{
+		{Hash: hash, File: File{Idx: 0, Path: "/a.mkv", Size: 1, Source: "mfn"}},
+		{Hash: hash, File: File{Idx: 1, Path: "/b.mkv", Size: 2, Source: "pm"}},
+		{Hash: hash, File: File{Idx: 2, Path: "no-leading-slash.mkv", Size: 3, Source: "pm"}},
+	}, false))
+
+	var paths []string
+	rows, err := db.Query("SELECT p FROM torrent_stream WHERE h = ? ORDER BY p", hash)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		require.NoError(t, rows.Scan(&p))
+		paths = append(paths, p)
+	}
+	assert.Equal(t, []string{"/b.mkv"}, paths)
+}

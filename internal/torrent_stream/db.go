@@ -451,9 +451,6 @@ var record_streams_query_before_values = fmt.Sprintf(
 )
 var record_streams_query_values_placeholder = fmt.Sprintf("(%s)", util.RepeatJoin("?", 9, ","))
 
-var query_record_cond_new_source_is_dht_or_tor = fmt.Sprintf(
-	`EXCLUDED.%s IN ('dht','tor')`, Column.Source,
-)
 var query_record_cond_old_source_is_not_dht_or_tor = fmt.Sprintf(
 	`ts.%s NOT IN ('dht','tor')`, Column.Source,
 )
@@ -485,9 +482,10 @@ var query_record_cond_should_update_mi = fmt.Sprintf(
 	Column.MediaInfo, Column.MediaInfo, Column.MediaInfo, Column.MediaInfo,
 )
 var query_record_cond_should_update_src = fmt.Sprintf(
-	`(ts.%s != EXCLUDED.%s AND (%s OR %s) AND (EXCLUDED.%s != 'mfn' OR ts.%s = 'mfn') AND EXCLUDED.%s != '')`,
+	`(ts.%s != EXCLUDED.%s AND EXCLUDED.%s != '' AND (EXCLUDED.%s = 'dht' OR (EXCLUDED.%s = 'tor' AND ts.%s != 'dht') OR ts.%s IN ('', 'mfn')))`,
 	Column.Source, Column.Source,
-	query_record_cond_new_source_is_dht_or_tor, query_record_cond_old_source_is_not_dht_or_tor,
+	Column.Source,
+	Column.Source,
 	Column.Source, Column.Source,
 	Column.Source,
 )
@@ -560,7 +558,8 @@ func Record(items []InsertData, discardIdx bool) error {
 		args := make([]any, 0, count*9)
 		for i := range cItems {
 			item := &cItems[i]
-			if !strings.HasPrefix(item.Path, "/") {
+			if !strings.HasPrefix(item.Path, "/") || item.Source == "mfn" {
+				count--
 				continue
 			}
 

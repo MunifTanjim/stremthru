@@ -107,7 +107,7 @@ const (
 )
 
 func (s TorrentInfoSource) HasUntrustedData() bool {
-	return store.StoreCode(s).HasUntrustedData()
+	return s == TorrentInfoSourceMediaFusion || store.StoreCode(s).HasUntrustedData()
 }
 
 type TorrentInfoCategory string
@@ -709,10 +709,19 @@ var query_upsert_cond_new_source_is_dht = fmt.Sprintf(
 	`EXCLUDED.%s = 'dht'`,
 	Column.Source,
 )
-var query_upsert_cond_new_source_more_reliable = fmt.Sprintf(
-	`(EXCLUDED.%s != 'ato' AND ti.%s NOT IN ('dht','tio','ad','dl','rd'))`,
-	Column.Source, Column.Source,
-)
+
+// A weak source replaces a weak source only if the stored title is less than
+// half the length of its title. Store titles (for example, tb) can be a bare
+// file or folder name. Each replacement at least doubles the title length, so
+// two weak sources cannot replace each other in turn.
+var query_upsert_cond_new_source_more_reliable = func() string {
+	src, title := Column.Source, Column.TorrentTitle
+	const strong = `'tio','ad','dl','rd'`
+	return fmt.Sprintf(
+		`(EXCLUDED.%s != 'ato' AND (ti.%s IN ('', 'ato', 'mfn') OR (ti.%s NOT IN ('dht',%s) AND (EXCLUDED.%s IN (%s) OR (EXCLUDED.%s NOT IN ('', 'mfn') AND length(ti.%s) < length(EXCLUDED.%s) / 2)))))`,
+		src, src, src, strong, src, strong, src, title, title,
+	)
+}()
 var query_upsert_cond_old_size_missing = fmt.Sprintf(
 	`(EXCLUDED.%s > 0 AND ti.%s < 1)`,
 	Column.Size, Column.Size,
@@ -730,9 +739,12 @@ var query_upsert_cond_should_update_size = fmt.Sprintf(
 	`(%s OR %s)`,
 	query_upsert_cond_new_source_is_dht, query_upsert_cond_old_size_missing,
 )
+
+// The indexer is set only once, else two indexers that list the same torrent
+// rewrite the row in turn.
 var query_upsert_cond_should_update_indexer = fmt.Sprintf(
-	`(EXCLUDED.%s NOT IN ('', 'bitmagnet') AND ti.%s != EXCLUDED.%s)`,
-	Column.Indexer, Column.Indexer, Column.Indexer,
+	`(EXCLUDED.%s NOT IN ('', 'bitmagnet') AND ti.%s IN ('', 'bitmagnet'))`,
+	Column.Indexer, Column.Indexer,
 )
 var query_upsert_cond_should_update_category = fmt.Sprintf(
 	`(EXCLUDED.%s != '' AND ti.%s = '')`,
