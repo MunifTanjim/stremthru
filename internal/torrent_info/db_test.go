@@ -28,7 +28,9 @@ func TestUpsertQuery(t *testing.T) {
 		"leechers = CASE WHEN EXCLUDED.src = 'dht' THEN EXCLUDED.leechers ELSE ti.leechers END, " +
 		"private = CASE WHEN (EXCLUDED.private = 1 AND ti.private = 0) THEN EXCLUDED.private ELSE ti.private END, " +
 		"updated_at = unixepoch() " +
-		"WHERE EXCLUDED.src = 'dht' OR (EXCLUDED.src != 'ato' AND ti.src NOT IN ('dht','tio','ad','dl','rd')) OR (EXCLUDED.size > 0 AND ti.size < 1) OR (EXCLUDED.indexer NOT IN ('', 'bitmagnet') AND ti.indexer != EXCLUDED.indexer) OR (EXCLUDED.category != '' AND ti.category = '') OR (EXCLUDED.seeders > 0 AND ti.seeders != EXCLUDED.seeders) OR (EXCLUDED.private = 1 AND ti.private = 0)"
+		"WHERE (EXCLUDED.src = 'dht' AND (ti.t_title,ti.size,ti.src,ti.seeders,ti.leechers) != (EXCLUDED.t_title,EXCLUDED.size,EXCLUDED.src,EXCLUDED.seeders,EXCLUDED.leechers)) " +
+		"OR ((EXCLUDED.src != 'ato' AND ti.src NOT IN ('dht','tio','ad','dl','rd')) AND (ti.t_title,ti.src) != (EXCLUDED.t_title,EXCLUDED.src)) " +
+		"OR (EXCLUDED.size > 0 AND ti.size < 1) OR (EXCLUDED.indexer NOT IN ('', 'bitmagnet') AND ti.indexer != EXCLUDED.indexer) OR (EXCLUDED.category != '' AND ti.category = '') OR (EXCLUDED.seeders > 0 AND ti.seeders != EXCLUDED.seeders) OR (EXCLUDED.private = 1 AND ti.private = 0)"
 
 	assert.Equal(t, expected_query, get_upsert_query(1))
 }
