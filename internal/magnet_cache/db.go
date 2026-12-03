@@ -42,10 +42,6 @@ type MagnetCache struct {
 
 func (mc MagnetCache) IsStale() bool {
 	staleTime := config.StoreContentCachedStaleTime.GetStaleTime(mc.IsCached, string(mc.Store.Name()))
-	if config.HasBuddy {
-		// If Buddy is available, refresh data more frequently.
-		staleTime = staleTime / 2
-	}
 	return mc.ModifiedAt.Before(time.Now().Add(-staleTime))
 }
 
