@@ -1,6 +1,8 @@
 package alldebrid
 
 import (
+	"net/http"
+
 	"github.com/MunifTanjim/stremthru/core"
 	"github.com/MunifTanjim/stremthru/store"
 )
@@ -190,6 +192,10 @@ func UpstreamErrorWithCause(cause error) *core.UpstreamError {
 		err.UpstreamCause = merr
 	} else {
 		err.Cause = cause
+	}
+
+	if err.Code == core.ErrorCodeStoreLimitExceeded {
+		err.StatusCode = http.StatusUnprocessableEntity
 	}
 
 	return err
