@@ -239,6 +239,9 @@ func (c *StoreClient) ListMagnets(params *store.ListMagnetsParams) (*store.ListM
 		TotalItems: 0,
 	}
 	totalPages := 0
+	// Debrid-Link reports only the page count. The item count is exact once
+	// the last page has been read; before that it is the upper bound.
+	totalItems := -1
 
 	limit := LIST_SEEDBOX_TORRENTS_PER_PAGE_MAX
 	page := origOffset / limit
@@ -261,12 +264,17 @@ func (c *StoreClient) ListMagnets(params *store.ListMagnetsParams) (*store.ListM
 		resItems := res.Data.Value
 		totalPages = res.Data.Pagination.Pages
 		totalResItems := len(resItems)
+		if totalPages == 0 {
+			totalItems = 0
+		} else if page == totalPages-1 {
+			totalItems = page*limit + totalResItems
+		}
 		if totalResItems == 0 {
 			break
 		}
 
 		if offsetInPage != 0 {
-			resItems = resItems[offsetInPage:]
+			resItems = resItems[min(offsetInPage, totalResItems):]
 			totalResItems = len(resItems)
 			offsetInPage = 0
 		}
@@ -294,7 +302,10 @@ func (c *StoreClient) ListMagnets(params *store.ListMagnetsParams) (*store.ListM
 		hasMore = page < totalPages && remainingItems > 0
 	}
 
-	data.TotalItems = totalPages * limit
+	if totalItems < 0 {
+		totalItems = totalPages * limit
+	}
+	data.TotalItems = totalItems
 
 	return data, nil
 }
@@ -329,6 +340,9 @@ func (c *StoreClient) ListWebz(params *store.ListWebzParams) (*store.ListWebzDat
 		TotalItems: 0,
 	}
 	totalPages := 0
+	// Debrid-Link reports only the page count. The item count is exact once
+	// the last page has been read; before that it is the upper bound.
+	totalItems := -1
 
 	limit := LIST_SEEDBOX_TORRENTS_PER_PAGE_MAX
 	page := origOffset / limit
@@ -351,12 +365,17 @@ func (c *StoreClient) ListWebz(params *store.ListWebzParams) (*store.ListWebzDat
 		resItems := res.Data.Value
 		totalPages = res.Data.Pagination.Pages
 		totalResItems := len(resItems)
+		if totalPages == 0 {
+			totalItems = 0
+		} else if page == totalPages-1 {
+			totalItems = page*limit + totalResItems
+		}
 		if totalResItems == 0 {
 			break
 		}
 
 		if offsetInPage != 0 {
-			resItems = resItems[offsetInPage:]
+			resItems = resItems[min(offsetInPage, totalResItems):]
 			totalResItems = len(resItems)
 			offsetInPage = 0
 		}
@@ -394,7 +413,10 @@ func (c *StoreClient) ListWebz(params *store.ListWebzParams) (*store.ListWebzDat
 		hasMore = page < totalPages && remainingItems > 0
 	}
 
-	data.TotalItems = totalPages * limit
+	if totalItems < 0 {
+		totalItems = totalPages * limit
+	}
+	data.TotalItems = totalItems
 
 	return data, nil
 }
