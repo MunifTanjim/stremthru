@@ -426,6 +426,9 @@ func (pc *PooledConnection) Release() {
 	if pc.released.Swap(true) {
 		return
 	}
+	if pc.reusable.Load() {
+		pc.staleAt = time.Now().Add(pc.keepAliveTime)
+	}
 	pc.resource.Release()
 }
 

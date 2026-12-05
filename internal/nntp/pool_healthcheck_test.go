@@ -3,6 +3,7 @@ package nntp_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/MunifTanjim/stremthru/internal/nntp"
 	"github.com/MunifTanjim/stremthru/internal/nntp/nntptest"
@@ -131,4 +132,42 @@ func TestPool_Acquire_HealthCheck(t *testing.T) {
 		assert.Equal(t, 1, countCommands(server, "DATE"), "the replacement connection takes the health check")
 		assert.True(t, pool.IsOnline())
 	})
+}
+
+func TestPool_Acquire_StaleWhenIdle(t *testing.T) {
+	server := nntptest.NewServer(t, "200 NNTP Service Ready")
+	server.SetResponse("AUTHINFO USER testuser", "381 Password required")
+	server.SetResponse("AUTHINFO PASS testpass", "281 Authentication accepted")
+	server.SetResponse("BODY *", "222 0 <msg@test>", []string{"line1", "line2"})
+	server.Start(t)
+
+	const keepAliveTime = 100 * time.Millisecond
+	pool := nntptest.NewPool(t, server, &PoolConfig{
+		ConnectionConfig: ConnectionConfig{
+			Username:      "testuser",
+			Password:      "testpass",
+			KeepAliveTime: keepAliveTime,
+		},
+		MaxSize: 1,
+	})
+	connects := func() int {
+		return countCommands(server, "AUTHINFO USER testuser")
+	}
+
+	// In use throughout, for several times keepAliveTime.
+	for start := time.Now(); time.Since(start) < 4*keepAliveTime; {
+		conn, err := pool.Acquire(t.Context())
+		require.NoError(t, err)
+		readBody(t, conn)
+		conn.Release()
+		time.Sleep(keepAliveTime / 10)
+	}
+	assert.Equal(t, 1, connects(), "busy connection is kept")
+
+	time.Sleep(2 * keepAliveTime)
+	conn, err := pool.Acquire(t.Context())
+	require.NoError(t, err)
+	readBody(t, conn)
+	conn.Release()
+	assert.Equal(t, 2, connects(), "idle connection is replaced")
 }
