@@ -26,6 +26,11 @@ type StreamTemplate struct {
 	Blob        StreamTemplateBlob
 	Name        *template.Template
 	Description *template.Template
+
+	// nameForResult and descriptionForResult, when set, are Name and
+	// Description reading the fields promoted from *ptt.Result directly.
+	nameForResult        *template.Template
+	descriptionForResult *template.Template
 }
 
 func (t StreamTemplate) IsEmpty() bool {
@@ -72,6 +77,8 @@ func (blob StreamTemplateBlob) parse() (*StreamTemplate, error) {
 		log.Error("failed to parse description template", "error", err)
 		return t, err
 	}
+	t.nameForResult = withDirectResultFields(t.Name)
+	t.descriptionForResult = withDirectResultFields(t.Description)
 	return t, nil
 }
 
@@ -120,6 +127,19 @@ func collapseNewlines(b []byte) []byte {
 	return b[:w]
 }
 
+// executeTemplate executes tmpl into buf. If tmpl is a rewritten copy of
+// original and fails, it executes original instead, so the error shows the
+// nodes the user wrote.
+func executeTemplate(buf *bytes.Buffer, tmpl, original *template.Template, data *StreamExtractorResult) error {
+	buf.Reset()
+	err := tmpl.Execute(buf, data)
+	if err != nil && tmpl != original {
+		buf.Reset()
+		err = original.Execute(buf, data)
+	}
+	return err
+}
+
 func (t StreamTemplate) Execute(stream *stremio.Stream, data *StreamExtractorResult) (s *stremio.Stream, err error) {
 	defer func() {
 		if perr, stack := util.HandlePanic(recover(), true); perr != nil {
@@ -133,20 +153,20 @@ func (t StreamTemplate) Execute(stream *stremio.Stream, data *StreamExtractorRes
 		return stream, nil
 	}
 
+	original := t
+	t = t.forResult(data)
 	buf := templateBufferPool.Get().(*bytes.Buffer)
 	defer putTemplateBuffer(buf)
 
 	if t.Name != nil {
-		buf.Reset()
-		if err := t.Name.Execute(buf, data); err != nil {
+		if err := executeTemplate(buf, t.Name, original.Name, data); err != nil {
 			return stream, err
 		}
 		stream.Name = string(bytes.TrimSpace(buf.Bytes()))
 	}
 
 	if t.Description != nil {
-		buf.Reset()
-		if err := t.Description.Execute(buf, data); err != nil {
+		if err := executeTemplate(buf, t.Description, original.Description, data); err != nil {
 			return stream, err
 		}
 		stream.Description = string(collapseNewlines(bytes.TrimSpace(buf.Bytes())))
