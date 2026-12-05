@@ -1,8 +1,11 @@
 package util
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -73,5 +76,35 @@ func TestSimpleTSVDatasetReadError(t *testing.T) {
 	ds.curr_filename = "2026-01-01-00-data.tsv"
 	if err := ds.processAll(); err == nil {
 		t.Fatal("expected read error")
+	}
+}
+
+// A last file with invalid headers is removed so that the next run imports
+// the new file whole; the diff must fail instead of reading a nil reader.
+func TestSimpleTSVDatasetDiffInvalidLastFile(t *testing.T) {
+	dir := t.TempDir()
+	last, curr := "2026-01-01-00-data.tsv", "2026-01-02-00-data.tsv"
+	if err := os.WriteFile(filepath.Join(dir, last), []byte("bad\theader\na\t1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, curr), []byte("key\tvalue\na\t1\nb\t2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	upserted := []testTSVRow{}
+	ds := newTestSimpleTSVDataset(t, dir, &upserted)
+	ds.has_headers = true
+	ds.is_valid_headers = func(headers []string) bool {
+		return slices.Equal(headers, []string{"key", "value"})
+	}
+	ds.prev_filename, ds.curr_filename = last, curr
+	if err := ds.processDiff(); err == nil {
+		t.Fatal("expected error for last file with invalid headers")
+	}
+	if _, err := os.Stat(filepath.Join(dir, last)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("last file not removed: %v", err)
+	}
+	if len(upserted) != 0 {
+		t.Fatalf("upserted %d rows, want 0", len(upserted))
 	}
 }

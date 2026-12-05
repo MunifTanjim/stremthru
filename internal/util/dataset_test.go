@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,5 +129,66 @@ func TestDatasetInitErrorResponse(t *testing.T) {
 		t.Fatal(err)
 	} else if len(entries) != 0 {
 		t.Fatalf("expected no leftover files, got %v", entries)
+	}
+}
+
+type readerFunc func(p []byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// The file must only appear once complete, so that a run killed mid-write
+// does not leave a partial file that the next run takes as downloaded.
+func TestWriteFileOnlyExposesCompleteFile(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "2026-01-01-00-data.tsv")
+	r := io.MultiReader(strings.NewReader("first part\n"), readerFunc(func(p []byte) (int, error) {
+		if _, err := os.Stat(filePath); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("file visible before the write completed: %v", err)
+		}
+		return copy(p, "second part\n"), io.EOF
+	}))
+	if err := writeFile(filePath, r); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "first part\nsecond part\n" {
+		t.Fatalf("got %q", content)
+	}
+	if _, err := os.Stat(filePath + partialFileSuffix); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("partial file left behind: %v", err)
+	}
+}
+
+func TestDatasetCleanupRemovesStalePartialFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"2026-01-01-00-data.tsv", "2026-01-01-03-data.tsv.partial", "2026-01-01-06-data.tsv.partial"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ds := NewDataset(&DatasetConfig{
+		DownloadDir: dir,
+		Log:         testDatasetLog(t),
+		Name:        "data.tsv",
+		URL:         "https://example.com/data.tsv",
+	})
+	ds.prev_filename = "2026-01-01-00-data.tsv"
+	ds.curr_filename = "2026-01-01-06-data.tsv"
+	if err := ds.cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	want := []string{"2026-01-01-00-data.tsv", "2026-01-01-06-data.tsv.partial"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("got %v, want %v", names, want)
 	}
 }

@@ -213,10 +213,11 @@ func (ds *SimpleTSVDataset[T]) processDiff() error {
 
 	lastR := ds.newReader(lastFile)
 	if lastR == nil {
+		// without the last file, the next run imports the new file whole
 		if err := os.RemoveAll(lastFilePath); err != nil {
 			ds.log.Error("failed to remove last file with invalid headers", "error", err)
-			return errors.New("failed to create reader for last file")
 		}
+		return errors.New("failed to create reader for last file")
 	}
 	newR := ds.newReader(newFile)
 	if newR == nil {

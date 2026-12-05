@@ -105,17 +105,26 @@ func (ds *Dataset) ensureDownloadDir() error {
 	return nil
 }
 
+// partialFileSuffix marks a file that is still being written.
+const partialFileSuffix = ".partial"
+
 func (ds Dataset) list(includeArchives bool) ([]string, error) {
 	filenames, err := fs.Glob(os.DirFS(ds.download_dir), "*-"+ds.Name)
 	if err != nil {
 		return nil, err
 	}
-	if includeArchives && ds.archive_ext != "" {
-		archiveFilenames, err := fs.Glob(os.DirFS(ds.download_dir), "*-"+ds.Name+ds.archive_ext)
-		if err != nil {
-			return nil, err
+	if includeArchives {
+		patterns := []string{"*-" + ds.Name + partialFileSuffix}
+		if ds.archive_ext != "" {
+			patterns = append(patterns, "*-"+ds.Name+ds.archive_ext, "*-"+ds.Name+ds.archive_ext+partialFileSuffix)
 		}
-		filenames = append(filenames, archiveFilenames...)
+		for _, pattern := range patterns {
+			matches, err := fs.Glob(os.DirFS(ds.download_dir), pattern)
+			if err != nil {
+				return nil, err
+			}
+			filenames = append(filenames, matches...)
+		}
 	}
 	return filenames, nil
 }
@@ -297,9 +306,12 @@ func (ds Dataset) extract(dlFilePath, filePath string) error {
 	return writeFile(filePath, r)
 }
 
-// writeFile writes r to filePath, and removes the partial file on failure.
+// writeFile writes r to filePath through a partial file renamed once
+// complete, so a failed or interrupted write never leaves a partial file at
+// filePath for a later run to take as complete.
 func writeFile(filePath string, r io.Reader) error {
-	out, err := os.Create(filePath)
+	partialPath := filePath + partialFileSuffix
+	out, err := os.Create(partialPath)
 	if err != nil {
 		return err
 	}
@@ -307,8 +319,11 @@ func writeFile(filePath string, r io.Reader) error {
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil {
+		err = os.Rename(partialPath, filePath)
+	}
 	if err != nil {
-		os.Remove(filePath)
+		os.Remove(partialPath)
 	}
 	return err
 }
