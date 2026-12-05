@@ -1,6 +1,7 @@
 package stremio_addon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,7 +16,6 @@ import (
 	"github.com/MunifTanjim/stremthru/internal/shared"
 	"github.com/MunifTanjim/stremthru/internal/util"
 	"github.com/MunifTanjim/stremthru/stremio"
-	"golang.org/x/sync/singleflight"
 )
 
 var DefaultHTTPClient = func() *http.Client {
@@ -196,18 +196,21 @@ type FetchStreamParams struct {
 	ClientIP string
 }
 
-var fetchStreamGroup singleflight.Group
+var fetchStreamGroup sharedCallGroup[request.APIResponse[stremio.StreamHandlerResponse]]
 
+// FetchStream shares the upstream request between concurrent calls for the
+// same URL; it is cancelled only once every caller's context is done.
 func (c Client) FetchStream(params *FetchStreamParams) (request.APIResponse[stremio.StreamHandlerResponse], error) {
 	path := "stream/" + params.Type + "/" + params.Id
 	url := params.BaseURL.JoinPath(path)
-	apiResponse, err, _ := fetchStreamGroup.Do(url.String(), func() (any, error) {
-		adjustClientIPHeader(&params.Ctx, params.ClientIP, nil)
+	return fetchStreamGroup.Do(params.GetContext(), url.String(), func(ctx context.Context) (request.APIResponse[stremio.StreamHandlerResponse], error) {
+		p := *params
+		p.Context = ctx
+		adjustClientIPHeader(&p.Ctx, p.ClientIP, nil)
 		response := &stremio.StreamHandlerResponse{}
-		res, err := c.Request("GET", url, params, response)
+		res, err := c.Request("GET", url, &p, response)
 		return request.NewAPIResponse(res, *response), err
 	})
-	return apiResponse.(request.APIResponse[stremio.StreamHandlerResponse]), err
 }
 
 type FetchCatalogParams struct {
