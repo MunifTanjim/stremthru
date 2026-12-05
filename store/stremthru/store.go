@@ -2,6 +2,7 @@ package stremthru
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -514,6 +515,9 @@ func getUserCredsFromJWT(t *jwt.Token) (user, password string, err error) {
 		return "", "", err
 	}
 	password = config.Auth.GetPassword(user)
+	if password == "" {
+		return "", "", fmt.Errorf("%w: unknown subject", jwt.ErrTokenInvalidClaims)
+	}
 	return user, password, nil
 }
 
