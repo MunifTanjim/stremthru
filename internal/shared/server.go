@@ -91,6 +91,11 @@ func logRequest(w *responseWriter, r *http.Request) {
 	} else if status < 500 {
 		level = slog.LevelWarn
 	}
+
+	if !reqLog.L.Enabled(r.Context(), level) {
+		return
+	}
+
 	attrs := []slog.Attr{
 		slog.Group(
 			"req",
@@ -99,7 +104,7 @@ func logRequest(w *responseWriter, r *http.Request) {
 			slog.String("path", ctx.ReqPath),
 			slog.String("query", ctx.ReqQuery.Encode()),
 		),
-		slog.Int("status", w.getStatusCode()),
+		slog.Int("status", status),
 		slog.Duration("latency", time.Since(ctx.StartTime)),
 	}
 	if ctx.Error != nil {
