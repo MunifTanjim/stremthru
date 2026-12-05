@@ -32,6 +32,7 @@ import (
 )
 
 var streamTemplate = stremio_transformer.StreamTemplateDefault
+var streamTemplateForStores = stremio_transformer.NewStreamTemplateForStores(streamTemplate)
 var torzLazyPull = config.Stremio.Torz.LazyPull
 
 type WrappedStream struct {
@@ -866,6 +867,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 			cachedStreams = append(cachedStreams, *stream)
 		} else if !ud.CachedOnly {
 			stores := ud.GetStores()
+			var descriptionMemo stremio_transformer.StreamTemplateDescriptionMemo
 			for i := range stores {
 				s := &stores[i]
 				storeName := s.Store.GetName()
@@ -881,7 +883,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				wStream.R.Store.Code = strings.ToUpper(string(storeCode))
 				wStream.R.Store.Name = string(storeName)
 				wStream.R.Store.IsProxied = ctx.IsProxyAuthorized && config.StoreContentProxy.IsEnabled(string(storeName))
-				stream, err := streamTemplate.Execute(&origStream, wStream.R)
+				stream, err := streamTemplateForStores.Execute(&origStream, wStream.R, &descriptionMemo)
 				if err != nil {
 					SendError(w, r, err)
 					return
