@@ -102,11 +102,7 @@ func (s *SegmentsStream) startSegmentFetcher() {
 
 	go func() {
 		<-s.ctx.Done()
-		// Under the lock, so the wakeup cannot fall between the dispatcher's
-		// ctx check and its Wait.
-		s.bufferCond.L.Lock()
-		s.bufferCond.Broadcast()
-		s.bufferCond.L.Unlock()
+		s.wakeDispatcher()
 	}()
 
 	go s.startSegmentFetchDispatcher(segmentChan)
@@ -163,10 +159,7 @@ func (s *SegmentsStream) startFetcher(segmentChan <-chan segmentWithIdx, resultC
 		data, err := s.pool.fetchSegment(s.ctx, segmentWithIdx.Segment, s.groups)
 		if data != nil {
 			if adjustment := segmentWithIdx.Bytes - data.Size; adjustment != 0 {
-				s.bufferCond.L.Lock()
-				s.bufferSizeRemaining.Add(adjustment)
-				s.bufferCond.L.Unlock()
-				s.bufferCond.Signal()
+				s.addBufferSpace(adjustment)
 			}
 		}
 
@@ -182,10 +175,10 @@ func (s *SegmentsStream) startSegmentResultCollector(resultCh <-chan segmentResu
 	defer close(s.dataChan)
 
 	pending := make(map[int]*SegmentData)
-	failed := make(map[int]error)
 	nextIdx := 0
 	totalSegments := len(s.segments)
 	receivedCount := 0
+	failIdx, failErr := totalSegments, error(nil) // first failed segment in order
 
 	for receivedCount < totalSegments {
 		select {
@@ -200,7 +193,9 @@ func (s *SegmentsStream) startSegmentResultCollector(resultCh <-chan segmentResu
 
 			if result.err != nil {
 				segmentLog.Trace("segments stream - failed result", "error", result.err, "idx", result.idx, "next_expected_idx", nextIdx)
-				failed[result.idx] = result.err
+				if result.idx < failIdx {
+					failIdx, failErr = result.idx, result.err
+				}
 			} else {
 				segmentLog.Trace("segments stream - received result", "idx", result.idx, "next_expected_idx", nextIdx, "pending_count", len(pending))
 				pending[result.idx] = result.data
@@ -211,9 +206,9 @@ func (s *SegmentsStream) startSegmentResultCollector(resultCh <-chan segmentResu
 			// all bytes up to a missing article before the error, however
 			// far ahead the read-ahead found it.
 			for {
-				if err, ok := failed[nextIdx]; ok {
+				if nextIdx == failIdx {
 					select {
-					case s.errChan <- err:
+					case s.errChan <- failErr:
 					default:
 					}
 					return
@@ -270,10 +265,7 @@ func (s *SegmentsStream) Read(p []byte) (n int, err error) {
 			break
 		}
 
-		s.bufferCond.L.Lock()
-		s.bufferSizeRemaining.Add(data.Size)
-		s.bufferCond.L.Unlock()
-		s.bufferCond.Signal()
+		s.addBufferSpace(data.Size)
 
 		if s.checkOffsets {
 			if data.ByteRange.Start != s.nextOffset || data.ByteRange.Count() != int64(len(data.Body)) {
@@ -306,15 +298,21 @@ func (s *SegmentsStream) checkSegmentOffsets(start int64) {
 	s.nextOffset = start
 }
 
-// growBuffer raises the stream's read-ahead budget by n bytes.
-func (s *SegmentsStream) growBuffer(n int64) {
-	if n <= 0 {
-		return
-	}
+// addBufferSpace changes the stream's read-ahead budget by n bytes. It holds
+// the lock, so the wakeup cannot fall between the dispatcher's check and its
+// Wait.
+func (s *SegmentsStream) addBufferSpace(n int64) {
 	s.bufferCond.L.Lock()
 	s.bufferSizeRemaining.Add(n)
 	s.bufferCond.L.Unlock()
 	s.bufferCond.Signal()
+}
+
+// wakeDispatcher wakes the dispatcher, so that it sees a done context.
+func (s *SegmentsStream) wakeDispatcher() {
+	s.bufferCond.L.Lock()
+	s.bufferCond.Broadcast()
+	s.bufferCond.L.Unlock()
 }
 
 func (s *SegmentsStream) Close() error {
@@ -328,9 +326,7 @@ func (s *SegmentsStream) Close() error {
 
 	s.cancel()
 
-	s.bufferCond.L.Lock()
-	s.bufferCond.Broadcast()
-	s.bufferCond.L.Unlock()
+	s.wakeDispatcher()
 
 	for range s.dataChan {
 		// drain
