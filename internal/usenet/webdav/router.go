@@ -21,7 +21,7 @@ func AddEndpoints(mux *http.ServeMux) {
 		LockSystem: webdav.NewMemLS(),
 	}
 
-	mux.Handle("/v0/webdav/newz/", withAuth(handler))
+	mux.Handle("/v0/webdav/newz/", withAuth(withNZBInfoListing(handler)))
 }
 
 func withAuth(next http.Handler) http.Handler {
