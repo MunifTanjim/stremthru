@@ -75,8 +75,10 @@ func checkMagnet(r *http.Request, ctx *storecontext.Context, magnets []string, s
 	}
 	basicInfoByHash := <-basicInfoByHashCh
 	for i := range data.Items {
-		if info, ok := basicInfoByHash[data.Items[i].Hash]; ok {
-			data.Items[i].Name = info.TorrentTitle
+		item := &data.Items[i]
+		item.Hash = strings.ToLower(item.Hash)
+		if info, ok := basicInfoByHash[item.Hash]; ok {
+			item.Name = info.TorrentTitle
 		}
 	}
 	return data, err
@@ -193,6 +195,10 @@ func listMagnets(ctx *storecontext.Context, r *http.Request) (*store.ListMagnets
 	if err == nil {
 		if data.Items == nil {
 			data.Items = []store.ListMagnetsDataItem{}
+		}
+		// lowercase before the recorder goroutine reads the items
+		for i := range data.Items {
+			data.Items[i].Hash = strings.ToLower(data.Items[i].Hash)
 		}
 		go store_util.RecordTorrentInfoFromListMagnets(ctx.Store.GetName().Code(), data.Items)
 	}
