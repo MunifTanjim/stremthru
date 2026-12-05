@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -174,6 +175,13 @@ func copyHeaders(src http.Header, dest http.Header, stripIpHeaders bool) {
 	}
 }
 
+var proxyCopyBufferPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 32*1024)
+		return &buf
+	},
+}
+
 var proxyHttpClientByTunnelType = map[config.TunnelType]*http.Client{
 	config.TUNNEL_TYPE_NONE: func() *http.Client {
 		transport := config.DefaultHTTPTransport.Clone()
@@ -227,7 +235,10 @@ func ProxyResponse(w http.ResponseWriter, r *http.Request, url string, tunnelTyp
 
 	w.WriteHeader(response.StatusCode)
 
-	return io.Copy(w, response.Body)
+	buf := proxyCopyBufferPool.Get().(*[]byte)
+	defer proxyCopyBufferPool.Put(buf)
+
+	return io.CopyBuffer(w, response.Body, *buf)
 }
 
 func extractRequestScheme(r *http.Request) string {
