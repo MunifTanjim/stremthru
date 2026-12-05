@@ -237,11 +237,9 @@ func (scp StoreContentProxyMap) IsEnabled(name string) bool {
 		return enabled
 	}
 	if name != "*" {
-		scp[name] = scp.IsEnabled("*")
-	} else {
-		scp[name] = true
+		return scp.IsEnabled("*")
 	}
-	return scp[name]
+	return true
 }
 
 type ContentProxyConnectionLimitMap map[string]int
@@ -251,11 +249,9 @@ func (cpcl ContentProxyConnectionLimitMap) Get(user string) int {
 		return limit
 	}
 	if user != "*" {
-		cpcl[user] = cpcl.Get("*")
-	} else {
-		cpcl[user] = 0
+		return cpcl.Get("*")
 	}
-	return cpcl[user]
+	return 0
 }
 
 type storeContentCachedStaleTimeMapItem struct {
