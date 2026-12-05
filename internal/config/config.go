@@ -578,7 +578,7 @@ var config = func() Config {
 		RedisURI:                    redisUri,
 		DatabaseURI:                 databaseUri,
 		DatabaseReplicaURIs:         databaseReplicaUris,
-		Version:                     "0.105.4", // x-release-please-version
+		Version:                     "0.106.0", // x-release-please-version
 		LandingPage:                 getEnv("STREMTHRU_LANDING_PAGE"),
 		ServerStartTime:             time.Now(),
 		StoreContentProxy:           storeContentProxyMap,
