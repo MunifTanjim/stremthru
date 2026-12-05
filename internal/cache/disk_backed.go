@@ -5,6 +5,7 @@ import (
 	"encoding/gob"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/MunifTanjim/stremthru/internal/util"
@@ -109,13 +110,28 @@ func (c *diskBackedCache[V]) Add(key string, value V) error {
 	return c.AddWithLifetime(key, value, c.lifetime)
 }
 
+// encodeBufferPool holds buffers to encode values in before they are
+// written. Buffers that grew past maxPooledEncodeBufferSize are dropped, so
+// a rare large value is not kept alive.
+var encodeBufferPool = sync.Pool{
+	New: func() any { return new(bytes.Buffer) },
+}
+
+const maxPooledEncodeBufferSize = 4 << 20
+
 func (c *diskBackedCache[V]) AddWithLifetime(key string, value V, lifetime time.Duration) error {
 	if key == "" {
 		return nil
 	}
 
-	var buf bytes.Buffer
-	if err := gob.NewEncoder(&buf).Encode(value); err != nil {
+	buf := encodeBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledEncodeBufferSize {
+			encodeBufferPool.Put(buf)
+		}
+	}()
+	if err := gob.NewEncoder(buf).Encode(value); err != nil {
 		return err
 	}
 
@@ -138,12 +154,19 @@ func (c *diskBackedCache[V]) AddWithLifetime(key string, value V, lifetime time.
 }
 
 func (c *diskBackedCache[V]) Get(key string, value *V) bool {
-	data, err := os.ReadFile(c.getFilePath(key))
+	// Every stored file has an entry, set before the file is written and
+	// removed before the file is, so a key without one is a miss.
+	if _, found := c.otter.GetEntryQuietly(key); !found {
+		return false
+	}
+	f, err := os.Open(c.getFilePath(key))
 	if err != nil {
 		c.otter.Invalidate(key)
 		return false
 	}
-	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(value); err != nil {
+	defer f.Close()
+	// Decoding from the file skips a copy of the whole file in memory.
+	if err := gob.NewDecoder(f).Decode(value); err != nil {
 		return false
 	}
 	return true
