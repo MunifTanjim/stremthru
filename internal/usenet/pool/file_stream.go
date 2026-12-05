@@ -58,10 +58,9 @@ type FileStream struct {
 	stream   *SegmentsStream
 
 	// ReadAt state, see readAtCursor. ReadAt never takes mu.
-	contiguous bool // segment numbers are exactly 1..N
-	raMu       sync.Mutex
-	ra         *readAtCursor // parked between calls, nil while a call holds it
-	raClosed   bool
+	raMu     sync.Mutex
+	ra       *readAtCursor // parked between calls, nil while a call holds it
+	raClosed bool
 
 	closed bool
 }
@@ -77,14 +76,15 @@ type FileStream struct {
 // the stream ends before the end of the file, that call is served the way a
 // stream per call serves it.
 //
-// A cursor's read-ahead budget only grows: it keeps the largest per-call
-// budget it has served until it grows to the stream buffer size.
+// A FileStream parks one cursor. Two sequential readers that interleave
+// ReadAt calls on one FileStream close each other's cursor on every call,
+// and lose its read-ahead. The 7z reader reads each volume from one
+// goroutine, so it does not do this.
 type readAtCursor struct {
 	stream *SegmentsStream
 	pos    int64 // file offset of the stream's next byte
 	seq    int64 // bytes served to calls that continued where the last call ended
 	budget int64 // read-ahead budget given to the stream so far
-	grown  bool
 }
 
 func NewFileStream(
@@ -122,7 +122,6 @@ func NewFileStream(
 		fileSize:         fileSize,
 		avgSegmentSize:   avgSegmentSize,
 		segmentSizeRatio: segmentSizeRatio,
-		contiguous:       segmentsContiguous(file.Segments),
 
 		pool:       pool,
 		bufferSize: bufferSize,
@@ -165,31 +164,22 @@ func (s *FileStream) ReadAt(p []byte, off int64) (n int, err error) {
 		return 0, err
 	}
 
-	if !s.contiguous {
-		return s.readAtOnce(p, off)
-	}
-
-	cursor, reused, err := s.takeReadAtCursor(off, int64(len(p)))
-	if err != nil {
-		if s.ctx.Err() == nil && readAtFallsBack(err) {
-			return s.readAtOnce(p, off)
-		}
-		return 0, err
-	}
-
-	n, err = io.ReadFull(cursor.stream, p)
-	cursor.pos += int64(n)
-	if reused {
-		cursor.seq += int64(n)
-	}
+	cursor, reused, err := s.takeReadAtCursor(off, s.readAtBudget(len(p)))
 	if err == nil {
-		s.parkReadAtCursor(cursor)
-		return n, nil
+		n, err = io.ReadFull(cursor.stream, p)
+		cursor.pos += int64(n)
+		if reused {
+			cursor.seq += int64(n)
+		}
+		if err == nil {
+			s.parkReadAtCursor(cursor)
+			return n, nil
+		}
+		cursor.stream.Close()
 	}
-	cursor.stream.Close()
 
-	if s.ctx.Err() != nil {
-		return n, s.ctx.Err()
+	if ctxErr := s.ctx.Err(); ctxErr != nil {
+		return n, ctxErr
 	}
 	if off+int64(n) >= s.fileSize && !errors.Is(err, errSegmentOffset) {
 		// The call ran into the end of the file.
@@ -212,30 +202,35 @@ func readAtFallsBack(err error) bool {
 	return errors.Is(err, errSegmentOffset) || err == io.EOF || err == io.ErrUnexpectedEOF || errors.Is(err, context.Canceled)
 }
 
-// readAtOnce serves one ReadAt call from a stream of its own. ReadAt uses it
-// when the segment numbers are not exactly 1..N: a stream that runs on past a
-// duplicate or missing part no longer matches file offsets, while a stream
-// located for each call does.
+// readAtOnce serves one ReadAt call from a stream of its own, located with
+// interpolationSearch. A stream that runs on past a duplicate or missing part
+// no longer matches file offsets, while a stream located for each call does.
 func (s *FileStream) readAtOnce(p []byte, off int64) (int, error) {
-	// Use at least the requested read size as buffer, plus one extra segment for overhead
-	bufferSize := int64(len(p)) + s.avgSegmentSize
-	stream, err := s.createSegmentsStream(off, bufferSize, false)
-	if err == nil {
-		defer stream.Close()
-		var n int
-		n, err = io.ReadFull(stream, p)
-		if err == nil {
-			return n, nil
-		}
-		if s.ctx.Err() == nil {
-			return n, err
-		}
-		return n, s.ctx.Err()
+	stream, err := s.createSegmentsStream(off, s.readAtBudget(len(p)), false)
+	if err != nil {
+		return 0, s.ctxErrOr(err)
 	}
-	if s.ctx.Err() != nil {
-		return 0, s.ctx.Err()
+	defer stream.Close()
+
+	n, err := io.ReadFull(stream, p)
+	if err != nil {
+		return n, s.ctxErrOr(err)
 	}
-	return 0, err
+	return n, nil
+}
+
+// readAtBudget is the read-ahead budget for a ReadAt call of size bytes: at
+// least the requested read size, plus one extra segment for overhead.
+func (s *FileStream) readAtBudget(size int) int64 {
+	return int64(size) + s.avgSegmentSize
+}
+
+// ctxErrOr returns the FileStream's context error if it is done, else err.
+func (s *FileStream) ctxErrOr(err error) error {
+	if ctxErr := s.ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
 }
 
 // takeReadAtCursor returns the parked cursor if it stands at off, otherwise a
@@ -243,7 +238,7 @@ func (s *FileStream) readAtOnce(p []byte, off int64) (int, error) {
 // caller owns the cursor until it parks or closes it, so concurrent ReadAt
 // calls never share a stream, and no lock is held while a call waits on a
 // provider.
-func (s *FileStream) takeReadAtCursor(off, size int64) (*readAtCursor, bool, error) {
+func (s *FileStream) takeReadAtCursor(off, budget int64) (*readAtCursor, bool, error) {
 	s.raMu.Lock()
 	if s.raClosed {
 		s.raMu.Unlock()
@@ -253,14 +248,11 @@ func (s *FileStream) takeReadAtCursor(off, size int64) (*readAtCursor, bool, err
 	s.ra = nil
 	s.raMu.Unlock()
 
-	// Use at least the requested read size as buffer, plus one extra segment for overhead
-	budget := size + s.avgSegmentSize
-
 	if cursor != nil {
 		if cursor.pos == off {
 			// A larger call gets the budget a stream of its own would get.
 			if budget > cursor.budget {
-				cursor.stream.growBuffer(budget - cursor.budget)
+				cursor.stream.addBufferSpace(budget - cursor.budget)
 				cursor.budget = budget
 			}
 			return cursor, true, nil
@@ -278,36 +270,21 @@ func (s *FileStream) takeReadAtCursor(off, size int64) (*readAtCursor, bool, err
 // parkReadAtCursor keeps the cursor for the next ReadAt call. Once calls that
 // continue where the last one ended have read two average segments from a
 // cursor, its read-ahead grows to the stream buffer size, as Read's does.
-// Header reads, random access and single large reads keep the per-call
-// budget.
 func (s *FileStream) parkReadAtCursor(cursor *readAtCursor) {
 	s.raMu.Lock()
-	if s.raClosed || s.ra != nil {
+	// A cursor at the end of the file has nothing more to serve.
+	if s.raClosed || s.ra != nil || cursor.pos >= s.fileSize {
 		s.raMu.Unlock()
 		cursor.stream.Close()
 		return
 	}
 	// Grow only a cursor that is kept, so a closed one never starts fetches.
-	if !cursor.grown && cursor.seq >= 2*s.avgSegmentSize {
-		cursor.grown = true
-		if s.bufferSize > cursor.budget {
-			cursor.stream.growBuffer(s.bufferSize - cursor.budget)
-			cursor.budget = s.bufferSize
-		}
+	if cursor.budget < s.bufferSize && cursor.seq >= 2*s.avgSegmentSize {
+		cursor.stream.addBufferSpace(s.bufferSize - cursor.budget)
+		cursor.budget = s.bufferSize
 	}
 	s.ra = cursor
 	s.raMu.Unlock()
-}
-
-// segmentsContiguous reports whether the segment numbers are exactly 1..N.
-// NZB parsing sorts segments by number but keeps duplicates and gaps.
-func segmentsContiguous(segments []nzb.Segment) bool {
-	for i := range segments {
-		if segments[i].Number != i+1 {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *FileStream) Seek(offset int64, whence int) (int64, error) {
@@ -388,27 +365,24 @@ func (s *FileStream) Close() error {
 func (s *FileStream) createSegmentsStream(startPos int64, bufferSize int64, checkOffsets bool) (*SegmentsStream, error) {
 	fileLog.Trace("create segments stream - start", "position", startPos)
 
-	if startPos == 0 {
-		stream := NewSegmentsStream(s.ctx, s.pool, s.file.Segments, s.file.Groups, bufferSize)
-		if checkOffsets {
-			stream.checkSegmentOffsets(0)
+	idx, start := 0, int64(0)
+	if startPos != 0 {
+		result, err := s.interpolationSearch(startPos)
+		if err != nil {
+			return nil, fmt.Errorf("failed to find segment for position %d: %w", startPos, err)
 		}
-		return stream, nil
+
+		fileLog.Trace("create segments stream - found segment", "segment_idx", result.SegmentIndex, "byte_range", fmt.Sprintf("[%d, %d)", result.ByteRange.Start, result.ByteRange.End))
+
+		idx, start = result.SegmentIndex, result.ByteRange.Start
 	}
 
-	result, err := s.interpolationSearch(startPos)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find segment for position %d: %w", startPos, err)
-	}
-
-	fileLog.Trace("create segments stream - found segment", "segment_idx", result.SegmentIndex, "byte_range", fmt.Sprintf("[%d, %d)", result.ByteRange.Start, result.ByteRange.End))
-
-	stream := NewSegmentsStream(s.ctx, s.pool, s.file.Segments[result.SegmentIndex:], s.file.Groups, bufferSize)
+	stream := NewSegmentsStream(s.ctx, s.pool, s.file.Segments[idx:], s.file.Groups, bufferSize)
 	if checkOffsets {
-		stream.checkSegmentOffsets(result.ByteRange.Start)
+		stream.checkSegmentOffsets(start)
 	}
 
-	skipBytes := startPos - result.ByteRange.Start
+	skipBytes := startPos - start
 	if skipBytes > 0 {
 		fileLog.Trace("create segments stream - skipping bytes", "skip_bytes", skipBytes)
 		if _, err := io.CopyN(io.Discard, stream, skipBytes); err != nil {
