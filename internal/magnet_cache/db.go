@@ -100,10 +100,12 @@ func GetByHashes(storeCode store.StoreCode, hashes []string, sid string) ([]Magn
 	mcs := []MagnetCache{}
 	var missedHashes []string
 
-	for _, hash := range hashes {
-		cacheKey := writeCacheKey(storeCode, hash)
-		var cached MagnetCache
-		if magnetInfoByHashCache.Get(cacheKey, &cached) {
+	cacheKeys := make([]string, len(hashes))
+	for i, hash := range hashes {
+		cacheKeys[i] = writeCacheKey(storeCode, hash)
+	}
+	magnetInfoByHashCache.GetMany(cacheKeys, func(i int, cached MagnetCache, found bool) {
+		if found {
 			getReadCacheHitCount.Add(1)
 			if files, ok := filesByHash[cached.Hash]; ok && len(files) > 0 {
 				cached.Files = files
@@ -112,9 +114,9 @@ func GetByHashes(storeCode store.StoreCode, hashes []string, sid string) ([]Magn
 				mcs = append(mcs, cached)
 			}
 		} else {
-			missedHashes = append(missedHashes, hash)
+			missedHashes = append(missedHashes, hashes[i])
 		}
-	}
+	})
 
 	getReadCacheMissCount.Add(int64(len(missedHashes)))
 
@@ -197,12 +199,26 @@ func writeCacheKey(storeCode store.StoreCode, hash string) string {
 // fresh, so that a write would change nothing. If this process did not write
 // the row, the last read of the row gives its real modified_at.
 func canSkipWrite(cacheKey string, isCached bool, cutoff time.Time) bool {
-	var prev prevWrite
-	if prevWriteCache.Get(cacheKey, &prev) {
-		return prev.IsCached == isCached && prev.WrittenAt.After(cutoff)
+	if skip, known := canSkipWriteByPrevWrite(cacheKey, isCached, cutoff); known {
+		return skip
 	}
 	var read MagnetCache
-	return magnetInfoByHashCache.Get(cacheKey, &read) && read.IsCached == isCached && !read.ModifiedAt.Before(cutoff)
+	return magnetInfoByHashCache.Get(cacheKey, &read) && canSkipWriteByRead(&read, isCached, cutoff)
+}
+
+// canSkipWriteByPrevWrite is canSkipWrite for a row that this process wrote,
+// known is false for other rows.
+func canSkipWriteByPrevWrite(cacheKey string, isCached bool, cutoff time.Time) (skip, known bool) {
+	var prev prevWrite
+	if prevWriteCache.Get(cacheKey, &prev) {
+		return prev.IsCached == isCached && prev.WrittenAt.After(cutoff), true
+	}
+	return false, false
+}
+
+// canSkipWriteByRead is canSkipWrite for a row from the read cache.
+func canSkipWriteByRead(read *MagnetCache, isCached bool, cutoff time.Time) bool {
+	return read.IsCached == isCached && !read.ModifiedAt.Before(cutoff)
 }
 
 // touchRows runs a touch upsert and returns the hashes of the rows that it
@@ -240,13 +256,16 @@ func scanTouchRows(query string, args []any) (map[string]struct{}, error) {
 // either row, so the read cache entry is removed in both cases.
 func recordWrites(storeCode store.StoreCode, hashes []string, isCached bool, written map[string]struct{}) {
 	now := time.Now()
-	for _, hash := range hashes {
-		key := writeCacheKey(storeCode, hash)
-		magnetInfoByHashCache.Remove(key)
+	keys := make([]string, len(hashes))
+	for i, hash := range hashes {
+		keys[i] = writeCacheKey(storeCode, hash)
+	}
+	magnetInfoByHashCache.RemoveMany(keys)
+	for i, hash := range hashes {
 		if _, ok := written[hash]; ok {
-			prevWriteCache.Add(key, prevWrite{IsCached: isCached, WrittenAt: now})
+			prevWriteCache.Add(keys[i], prevWrite{IsCached: isCached, WrittenAt: now})
 		} else {
-			prevWriteCache.Remove(key)
+			prevWriteCache.Remove(keys[i])
 		}
 	}
 }
@@ -316,13 +335,42 @@ func BulkTouch(storeCode store.StoreCode, filesByHash map[string]torrent_stream.
 	hitCutoff := staleCutoff(storeCode, true)
 	missCutoff := staleCutoff(storeCode, false)
 
+	// The rows that this process did not write are looked up in the read
+	// cache all at once. They go first in touches, in the order of readKeys.
+	type touch struct {
+		hash     string
+		isCached bool
+		skip     bool
+	}
+	touches := make([]touch, len(cached))
+	readKeys := make([]string, 0, len(cached))
+	known := len(touches)
 	for hash, is_cached := range cached {
 		cacheKey := writeCacheKey(storeCode, hash)
 		cutoff := missCutoff
 		if is_cached {
 			cutoff = hitCutoff
 		}
-		if canSkipWrite(cacheKey, is_cached, cutoff) {
+		if skip, ok := canSkipWriteByPrevWrite(cacheKey, is_cached, cutoff); ok {
+			known--
+			touches[known] = touch{hash: hash, isCached: is_cached, skip: skip}
+		} else {
+			touches[len(readKeys)] = touch{hash: hash, isCached: is_cached}
+			readKeys = append(readKeys, cacheKey)
+		}
+	}
+	magnetInfoByHashCache.GetMany(readKeys, func(i int, read MagnetCache, found bool) {
+		t := &touches[i]
+		cutoff := missCutoff
+		if t.isCached {
+			cutoff = hitCutoff
+		}
+		t.skip = found && canSkipWriteByRead(&read, t.isCached, cutoff)
+	})
+
+	for _, t := range touches {
+		hash, is_cached := t.hash, t.isCached
+		if t.skip {
 			writeCacheHitCount.Add(1)
 			continue
 		}

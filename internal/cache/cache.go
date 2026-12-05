@@ -13,6 +13,11 @@ type Cache[V any] interface {
 	Get(key string, value *V) bool
 	Has(key string) bool
 	Remove(key string)
+	// GetMany looks up keys and calls fn for each of them, in order, with
+	// what Get would give for it.
+	GetMany(keys []string, fn func(i int, value V, found bool))
+	// RemoveMany removes keys as Remove does.
+	RemoveMany(keys []string)
 }
 
 type CacheConfig struct {

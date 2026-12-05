@@ -7,6 +7,7 @@ import (
 	"github.com/MunifTanjim/stremthru/internal/redis"
 	"github.com/elastic/go-freelru"
 	rc "github.com/go-redis/cache/v9"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 var (
@@ -40,6 +41,7 @@ func newLocalCache(capacity uint32, lifetime time.Duration) localCache {
 
 type RedisCache[V any] struct {
 	c        *rc.Cache
+	redis    *goredis.Client
 	name     string
 	lifetime time.Duration
 }
@@ -90,6 +92,40 @@ func (cache *RedisCache[V]) Remove(key string) {
 	cache.c.Delete(context.Background(), cache.name+":"+key)
 }
 
+func (cache *RedisCache[V]) redisKeys(keys []string) []string {
+	redisKeys := make([]string, len(keys))
+	for i, key := range keys {
+		redisKeys[i] = cache.name + ":" + key
+	}
+	return redisKeys
+}
+
+// GetMany looks up all keys in one round trip.
+func (cache *RedisCache[V]) GetMany(keys []string, fn func(i int, value V, found bool)) {
+	if len(keys) == 0 {
+		return
+	}
+	values, err := cache.redis.MGet(context.Background(), cache.redisKeys(keys)...).Result()
+	for i := range keys {
+		var value V
+		found := false
+		if err == nil {
+			if b, ok := values[i].(string); ok {
+				found = cache.c.Unmarshal([]byte(b), &value) == nil
+			}
+		}
+		fn(i, value, found)
+	}
+}
+
+// RemoveMany removes all keys in one round trip.
+func (cache *RedisCache[V]) RemoveMany(keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	cache.redis.Del(context.Background(), cache.redisKeys(keys)...)
+}
+
 func newRedisCache[V any](conf *CacheConfig) *RedisCache[V] {
 	redisClient := redis.GetClient()
 	if redisClient == nil {
@@ -109,6 +145,7 @@ func newRedisCache[V any](conf *CacheConfig) *RedisCache[V] {
 			Redis: redisClient,
 			// LocalCache: newLocalCache(1024, conf.Lifetime/2),
 		}),
+		redis:    redisClient,
 		name:     conf.Name,
 		lifetime: conf.Lifetime,
 	}
