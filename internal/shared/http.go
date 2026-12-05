@@ -197,7 +197,11 @@ func ProxyResponse(w http.ResponseWriter, r *http.Request, url string, tunnelTyp
 
 	copyHeaders(r.Header, request.Header, true)
 
-	proxyHttpClient := proxyHttpClientByTunnelType[tunnelType]
+	proxyHttpClient, ok := proxyHttpClientByTunnelType[tunnelType]
+	if !ok {
+		SendError(w, r, ErrorBadRequest(r, "invalid tunnel type"))
+		return
+	}
 
 	response, err := proxyHttpClient.Do(request)
 	if err != nil {
