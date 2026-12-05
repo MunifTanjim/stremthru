@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 
 	"github.com/MunifTanjim/stremthru/internal/config"
@@ -46,6 +47,11 @@ type FileStream struct {
 	fileSize         int64
 	avgSegmentSize   int64
 	segmentSizeRatio float64
+
+	// estimatedEnds holds, for each segment, the estimated file offset it
+	// ends at, see estimateSegmentIndex. Built on the first search.
+	estimatedEnds     []int64
+	estimatedEndsOnce sync.Once
 
 	pool       *Pool
 	bufferSize int64
@@ -93,17 +99,29 @@ func NewFileStream(
 	file *nzb.File,
 	bufferSize int64,
 ) (*FileStream, error) {
-	if bufferSize <= 0 {
-		bufferSize = config.Newz.StreamBufferSize
-	}
-
 	firstSegment, err := pool.fetchFirstSegment(ctx, file)
 	if err != nil {
 		return nil, err
 	}
-	fileSize := firstSegment.FileSize
+	return newFileStream(ctx, pool, file, bufferSize, firstSegment.FileSize), nil
+}
 
-	fileLog.Trace("file stream - created", "segment_count", file.SegmentCount(), "file_size", fileSize, "buffer_size", bufferSize)
+// newFileStream is NewFileStream for a file whose size, from the yEnc header
+// of any of its segments, the caller has already.
+func newFileStream(
+	ctx context.Context,
+	pool *Pool,
+	file *nzb.File,
+	bufferSize int64,
+	fileSize int64,
+) *FileStream {
+	if bufferSize <= 0 {
+		bufferSize = config.Newz.StreamBufferSize
+	}
+
+	if logEnabled(logger.LevelTrace) {
+		fileLog.Trace("file stream - created", "segment_count", file.SegmentCount(), "file_size", fileSize, "buffer_size", bufferSize)
+	}
 
 	avgSegmentSize := int64(0)
 	if file.SegmentCount() > 0 {
@@ -128,7 +146,7 @@ func NewFileStream(
 
 		ctx:    ctx,
 		cancel: cancel,
-	}, nil
+	}
 }
 
 func (s *FileStream) Read(p []byte) (n int, err error) {
@@ -291,7 +309,9 @@ func (s *FileStream) Seek(offset int64, whence int) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	fileLog.Trace("file stream - seek", "offset", offset, "whence", whence)
+	if logEnabled(logger.LevelTrace) {
+		fileLog.Trace("file stream - seek", "offset", offset, "whence", whence)
+	}
 
 	var newPos int64
 	switch whence {
@@ -313,7 +333,9 @@ func (s *FileStream) Seek(offset int64, whence int) (int64, error) {
 	}
 
 	if newPos != s.position {
-		fileLog.Trace("file stream - seek position changed", "old_position", s.position, "new_position", newPos, "whence", whence)
+		if logEnabled(logger.LevelTrace) {
+			fileLog.Trace("file stream - seek position changed", "old_position", s.position, "new_position", newPos, "whence", whence)
+		}
 		if s.stream != nil {
 			s.stream.Close()
 			s.stream = nil
@@ -363,7 +385,10 @@ func (s *FileStream) Close() error {
 // stream fails with errSegmentOffset when a segment does not continue the
 // bytes before it.
 func (s *FileStream) createSegmentsStream(startPos int64, bufferSize int64, checkOffsets bool) (*SegmentsStream, error) {
-	fileLog.Trace("create segments stream - start", "position", startPos)
+	trace := logEnabled(logger.LevelTrace)
+	if trace {
+		fileLog.Trace("create segments stream - start", "position", startPos)
+	}
 
 	idx, start := 0, int64(0)
 	if startPos != 0 {
@@ -372,7 +397,9 @@ func (s *FileStream) createSegmentsStream(startPos int64, bufferSize int64, chec
 			return nil, fmt.Errorf("failed to find segment for position %d: %w", startPos, err)
 		}
 
-		fileLog.Trace("create segments stream - found segment", "segment_idx", result.SegmentIndex, "byte_range", fmt.Sprintf("[%d, %d)", result.ByteRange.Start, result.ByteRange.End))
+		if trace {
+			fileLog.Trace("create segments stream - found segment", "segment_idx", result.SegmentIndex, "byte_range", fmt.Sprintf("[%d, %d)", result.ByteRange.Start, result.ByteRange.End))
+		}
 
 		idx, start = result.SegmentIndex, result.ByteRange.Start
 	}
@@ -384,8 +411,10 @@ func (s *FileStream) createSegmentsStream(startPos int64, bufferSize int64, chec
 
 	skipBytes := startPos - start
 	if skipBytes > 0 {
-		fileLog.Trace("create segments stream - skipping bytes", "skip_bytes", skipBytes)
-		if _, err := io.CopyN(io.Discard, stream, skipBytes); err != nil {
+		if trace {
+			fileLog.Trace("create segments stream - skipping bytes", "skip_bytes", skipBytes)
+		}
+		if _, err := stream.discard(skipBytes); err != nil {
 			if err == io.EOF {
 				return stream, nil
 			}
@@ -400,7 +429,10 @@ func (s *FileStream) createSegmentsStream(startPos int64, bufferSize int64, chec
 func (s *FileStream) getSegmentByteRange(ctx context.Context, index int) (ByteRange, error) {
 	segment := &s.file.Segments[index]
 
-	fileLog.Trace("file stream - get segment byte range", "segment_num", segment.Number, "message_id", segment.MessageId)
+	trace := logEnabled(logger.LevelTrace)
+	if trace {
+		fileLog.Trace("file stream - get segment byte range", "segment_num", segment.Number, "message_id", segment.MessageId)
+	}
 
 	data, err := s.pool.fetchSegment(ctx, segment, s.file.Groups)
 	if err != nil {
@@ -408,25 +440,49 @@ func (s *FileStream) getSegmentByteRange(ctx context.Context, index int) (ByteRa
 	}
 
 	byteRange := data.ByteRange
-	fileLog.Trace("file stream - segment byte range", "segment_num", segment.Number, "byte_range", fmt.Sprintf("[%d, %d)", byteRange.Start, byteRange.End))
+	if trace {
+		fileLog.Trace("file stream - segment byte range", "segment_num", segment.Number, "byte_range", fmt.Sprintf("[%d, %d)", byteRange.Start, byteRange.End))
+	}
 
 	return byteRange, nil
 }
 
+// estimateSegmentIndex returns the first segment with a positive size whose
+// estimated decoded range ends past targetByte, or the last segment if none
+// does. A segment's decoded size is estimated from its encoded size.
 func (s *FileStream) estimateSegmentIndex(targetByte int64) int {
-	var offset int64
-	for i := range s.file.Segments {
-		segBytes := s.file.Segments[i].Bytes
-		if segBytes <= 0 {
-			continue
+	if targetByte < 0 {
+		for i := range s.file.Segments {
+			if s.file.Segments[i].Bytes > 0 {
+				return i
+			}
 		}
-		estimatedDecodedBytes := int64(float64(segBytes) * s.segmentSizeRatio)
-		if targetByte < offset+estimatedDecodedBytes {
-			return i
-		}
-		offset += estimatedDecodedBytes
+		return len(s.file.Segments) - 1
 	}
-	return len(s.file.Segments) - 1
+
+	// The estimated ends do not decrease, and the first one past a
+	// non-negative targetByte belongs to a segment that adds to them, so to
+	// one with a positive size.
+	ends := s.segmentEstimatedEnds()
+	if i, _ := slices.BinarySearch(ends, targetByte+1); i < len(ends) {
+		return i
+	}
+	return len(ends) - 1
+}
+
+func (s *FileStream) segmentEstimatedEnds() []int64 {
+	s.estimatedEndsOnce.Do(func() {
+		ends := make([]int64, len(s.file.Segments))
+		var offset int64
+		for i := range s.file.Segments {
+			if segBytes := s.file.Segments[i].Bytes; segBytes > 0 {
+				offset += int64(float64(segBytes) * s.segmentSizeRatio)
+			}
+			ends[i] = offset
+		}
+		s.estimatedEnds = ends
+	})
+	return s.estimatedEnds
 }
 
 type searchResult struct {
@@ -448,12 +504,18 @@ func (s *FileStream) interpolationSearch(targetByte int64) (searchResult, error)
 	indexRange := ByteRange{Start: 0, End: int64(segmentCount)}
 	byteRange := ByteRange{Start: 0, End: s.fileSize}
 
+	trace := logEnabled(logger.LevelTrace)
+
 	estimatedIdx := s.estimateSegmentIndex(targetByte)
-	fileLog.Trace("search - started", "target_byte", targetByte, "segment_count", segmentCount, "file_size", s.fileSize, "initial_guess", estimatedIdx)
+	if trace {
+		fileLog.Trace("search - started", "target_byte", targetByte, "segment_count", segmentCount, "file_size", s.fileSize, "initial_guess", estimatedIdx)
+	}
 	if estimatedIdx >= 0 && estimatedIdx < segmentCount {
 		segmentRange, err := s.getSegmentByteRange(s.ctx, estimatedIdx)
 		if err == nil && segmentRange.Contains(targetByte) {
-			fileLog.Trace("search - found via initial guess", "segment_idx", estimatedIdx, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+			if trace {
+				fileLog.Trace("search - found via initial guess", "segment_idx", estimatedIdx, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+			}
 			return searchResult{SegmentIndex: estimatedIdx, ByteRange: segmentRange}, nil
 		}
 		// Initial guess was wrong, narrow search bounds if we got a valid range
@@ -465,7 +527,9 @@ func (s *FileStream) interpolationSearch(targetByte int64) (searchResult, error)
 				indexRange = ByteRange{Start: int64(estimatedIdx + 1), End: int64(segmentCount)}
 				byteRange = ByteRange{Start: segmentRange.End, End: s.fileSize}
 			}
-			fileLog.Trace("search - narrowed bounds", "index_range", fmt.Sprintf("[%d, %d)", indexRange.Start, indexRange.End), "byte_range", fmt.Sprintf("[%d, %d)", byteRange.Start, byteRange.End))
+			if trace {
+				fileLog.Trace("search - narrowed bounds", "index_range", fmt.Sprintf("[%d, %d)", indexRange.Start, indexRange.End), "byte_range", fmt.Sprintf("[%d, %d)", byteRange.Start, byteRange.End))
+			}
 		}
 	}
 
@@ -496,7 +560,9 @@ func (s *FileStream) interpolationSearch(targetByte int64) (searchResult, error)
 			guessedIndex = int(indexRange.End) - 1
 		}
 
-		fileLog.Trace("search - probing", "guessed_idx", guessedIndex)
+		if trace {
+			fileLog.Trace("search - probing", "guessed_idx", guessedIndex)
+		}
 
 		// Fetch actual byte range of guessed segment
 		segmentRange, err := s.getSegmentByteRange(s.ctx, guessedIndex)
@@ -504,7 +570,9 @@ func (s *FileStream) interpolationSearch(targetByte int64) (searchResult, error)
 			return searchResult{}, fmt.Errorf("failed to get byte range for segment %d: %w", guessedIndex, err)
 		}
 
-		fileLog.Trace("search - segment range", "segment_idx", guessedIndex, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+		if trace {
+			fileLog.Trace("search - segment range", "segment_idx", guessedIndex, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+		}
 
 		// Validate segment range is within expected bounds
 		if !byteRange.ContainsRange(segmentRange) {
@@ -514,19 +582,25 @@ func (s *FileStream) interpolationSearch(targetByte int64) (searchResult, error)
 
 		// Check if we found the target
 		if segmentRange.Contains(targetByte) {
-			fileLog.Trace("search - found", "segment_idx", guessedIndex, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+			if trace {
+				fileLog.Trace("search - found", "segment_idx", guessedIndex, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+			}
 			return searchResult{SegmentIndex: guessedIndex, ByteRange: segmentRange}, nil
 		}
 
 		// Adjust search bounds
 		if targetByte < segmentRange.Start {
 			// Guessed too high, search lower
-			fileLog.Trace("search - adjusting", "direction", "lower", "new_index_range", fmt.Sprintf("[%d, %d)", indexRange.Start, guessedIndex))
+			if trace {
+				fileLog.Trace("search - adjusting", "direction", "lower", "new_index_range", fmt.Sprintf("[%d, %d)", indexRange.Start, guessedIndex))
+			}
 			indexRange = ByteRange{Start: indexRange.Start, End: int64(guessedIndex)}
 			byteRange = ByteRange{Start: byteRange.Start, End: segmentRange.Start}
 		} else {
 			// Guessed too low, search higher
-			fileLog.Trace("search - adjusting", "direction", "higher", "new_index_range", fmt.Sprintf("[%d, %d)", guessedIndex+1, indexRange.End))
+			if trace {
+				fileLog.Trace("search - adjusting", "direction", "higher", "new_index_range", fmt.Sprintf("[%d, %d)", guessedIndex+1, indexRange.End))
+			}
 			indexRange = ByteRange{Start: int64(guessedIndex + 1), End: indexRange.End}
 			byteRange = ByteRange{Start: segmentRange.End, End: byteRange.End}
 		}
