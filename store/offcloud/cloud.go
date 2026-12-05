@@ -2,6 +2,7 @@ package offcloud
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"time"
@@ -97,6 +98,7 @@ func (c APIClient) AddCloudDownload(params *AddCloudDownloadParams) (APIResponse
 		response.Err = "not_available: " + response.NotAvailable
 		error := UpstreamErrorWithCause(response)
 		error.Code = core.ErrorCodeStoreLimitExceeded
+		error.StatusCode = http.StatusUnprocessableEntity
 		err = error
 	}
 	return newAPIResponse(res, *response), err
