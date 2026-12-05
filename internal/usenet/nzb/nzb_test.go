@@ -1,6 +1,7 @@
 package nzb
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -112,4 +113,29 @@ func TestMessageIds_Ordering(t *testing.T) {
 		"msg-id-2@example.com",
 		"msg-id-3@example.com",
 	}, msgIds)
+}
+
+func TestParsedNZBConcurrentUse(t *testing.T) {
+	nzbData := `<?xml version="1.0" encoding="UTF-8"?>
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+  <file poster="user@example.com" date="1234567890" subject="&quot;movie.mkv&quot; yEnc (1/2)">
+    <segments>
+      <segment bytes="500000" number="2"> msg-id-2@example.com </segment>
+      <segment bytes="450000" number="1">msg-id-1@example.com</segment>
+    </segments>
+  </file>
+</nzb>`
+
+	nzb, err := ParseBytes([]byte(nzbData))
+	assert.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			assert.Equal(t, int64(950000), nzb.TotalSize())
+			assert.Equal(t, 0, nzb.GetLargestFileIdx(nil))
+			assert.Equal(t, []string{"msg-id-1@example.com", "msg-id-2@example.com"}, nzb.Files[0].MessageIds())
+		})
+	}
+	wg.Wait()
 }
