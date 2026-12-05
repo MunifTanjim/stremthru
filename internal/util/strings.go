@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/agnivade/levenshtein"
 	fuzzy "github.com/paul-mannino/go-fuzzywuzzy"
@@ -42,6 +43,9 @@ type StringNormalizer struct {
 }
 
 func (sn *StringNormalizer) Normalize(input string) string {
+	if isASCII(input) {
+		return normalizeASCII(input)
+	}
 	input = strings.ToLower(input)
 	input = quoteRegex.ReplaceAllLiteralString(input, "")
 	if result, _, err := transform.String(sn.t, input); err == nil {
@@ -50,6 +54,43 @@ func (sn *StringNormalizer) Normalize(input string) string {
 	input = fuzzy.Cleanse(input, false)
 	input = separatorRegex.ReplaceAllLiteralString(input, " ")
 	return strings.TrimSpace(input)
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeASCII is Normalize for ASCII input in a single pass: the unicode
+// transform is a no-op, quotes are dropped, letters are lowercased, and every
+// run of other characters becomes one space, trimmed at both ends.
+func normalizeASCII(input string) string {
+	var sb strings.Builder
+	sb.Grow(len(input))
+	pendingSpace := false
+	for i := range len(input) {
+		c := input[i]
+		switch {
+		case c == '\'' || c == '"':
+			continue
+		case 'A' <= c && c <= 'Z':
+			c += 'a' - 'A'
+		case 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+		default:
+			pendingSpace = sb.Len() > 0
+			continue
+		}
+		if pendingSpace {
+			sb.WriteByte(' ')
+			pendingSpace = false
+		}
+		sb.WriteByte(c)
+	}
+	return sb.String()
 }
 
 func NewStringNormalizer() *StringNormalizer {
@@ -62,7 +103,13 @@ func FuzzyTokenSetRatio(query, input string, normalizer *StringNormalizer) int {
 	if normalizer == nil {
 		normalizer = NewStringNormalizer()
 	}
-	return fuzzy.TokenSetRatio(normalizer.Normalize(query), normalizer.Normalize(input))
+	return FuzzyTokenSetRatioNormalized(normalizer.Normalize(query), normalizer.Normalize(input))
+}
+
+// FuzzyTokenSetRatioNormalized is FuzzyTokenSetRatio for inputs that are
+// already normalized with StringNormalizer.Normalize.
+func FuzzyTokenSetRatioNormalized(normalizedQuery, normalizedInput string) int {
+	return fuzzy.TokenSetRatio(normalizedQuery, normalizedInput)
 }
 
 func MinFuzzyTokenSetRatio(ratio int, query, input string, normalizer *StringNormalizer) bool {
@@ -76,7 +123,13 @@ func LevenshteinDistance(a, b string, normalizer *StringNormalizer) int {
 	if normalizer == nil {
 		normalizer = NewStringNormalizer()
 	}
-	return levenshtein.ComputeDistance(normalizer.Normalize(a), normalizer.Normalize(b))
+	return LevenshteinDistanceNormalized(normalizer.Normalize(a), normalizer.Normalize(b))
+}
+
+// LevenshteinDistanceNormalized is LevenshteinDistance for inputs that are
+// already normalized with StringNormalizer.Normalize.
+func LevenshteinDistanceNormalized(normalizedA, normalizedB string) int {
+	return levenshtein.ComputeDistance(normalizedA, normalizedB)
 }
 
 func MaxLevenshteinDistance(distance int, a, b string, normalizer *StringNormalizer) bool {

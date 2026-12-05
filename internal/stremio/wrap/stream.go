@@ -177,7 +177,11 @@ func (ud UserData) fetchStream(ctx *Ctx, r *http.Request, rType, id string) (*st
 	}
 	wg.Wait()
 
-	allStreams := []WrappedStream{}
+	streamsCount := 0
+	for i := range chunks {
+		streamsCount += len(chunks[i])
+	}
+	allStreams := make([]WrappedStream, 0, streamsCount)
 	if ud.IncludeTorz {
 		if errs[0] != nil {
 			log.Error("failed to fetch torz streams", "error", errs[0])

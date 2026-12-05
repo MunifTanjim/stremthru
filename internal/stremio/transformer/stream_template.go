@@ -2,8 +2,7 @@ package stremio_transformer
 
 import (
 	"bytes"
-	"regexp"
-	"strings"
+	"sync"
 	"text/template"
 
 	"github.com/MunifTanjim/stremthru/internal/util"
@@ -37,7 +36,14 @@ func (t StreamTemplate) IsRaw() bool {
 	return t.Blob.Equal(StreamTemplateRaw.Blob)
 }
 
+// parsedTemplates holds successfully parsed templates. The parsed
+// *template.Template values are shared and only ever executed.
+var parsedTemplates = newParseCache[StreamTemplateBlob, StreamTemplate](256)
+
 func (blob StreamTemplateBlob) Parse() (*StreamTemplate, error) {
+	if t, ok := parsedTemplates.get(blob); ok {
+		return &t, nil
+	}
 	t := &StreamTemplate{
 		Blob: blob,
 	}
@@ -55,6 +61,7 @@ func (blob StreamTemplateBlob) Parse() (*StreamTemplate, error) {
 		log.Error("failed to parse description template", "error", err)
 		return t, err
 	}
+	parsedTemplates.add(blob, *t)
 	return t, nil
 }
 
@@ -71,7 +78,37 @@ type StreamTemplateDataRaw struct {
 	Description string
 }
 
-var newlinesRegex = regexp.MustCompile("\n\n+")
+var templateBufferPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
+const maxPooledTemplateBufferSize = 64 << 10
+
+func putTemplateBuffer(buf *bytes.Buffer) {
+	if buf.Cap() <= maxPooledTemplateBufferSize {
+		templateBufferPool.Put(buf)
+	}
+}
+
+// collapseNewlines replaces every run of two or more '\n' in b with a single
+// '\n', in place.
+func collapseNewlines(b []byte) []byte {
+	i := bytes.Index(b, []byte("\n\n"))
+	if i < 0 {
+		return b
+	}
+	w := i + 1
+	for _, c := range b[i+1:] {
+		if c == '\n' && b[w-1] == '\n' {
+			continue
+		}
+		b[w] = c
+		w++
+	}
+	return b[:w]
+}
 
 func (t StreamTemplate) Execute(stream *stremio.Stream, data *StreamExtractorResult) (s *stremio.Stream, err error) {
 	defer func() {
@@ -82,20 +119,27 @@ func (t StreamTemplate) Execute(stream *stremio.Stream, data *StreamExtractorRes
 	}()
 
 	s = stream
+	if t.Name == nil && t.Description == nil {
+		return stream, nil
+	}
+
+	buf := templateBufferPool.Get().(*bytes.Buffer)
+	defer putTemplateBuffer(buf)
+
 	if t.Name != nil {
-		var name bytes.Buffer
-		if err := t.Name.Execute(&name, data); err != nil {
+		buf.Reset()
+		if err := t.Name.Execute(buf, data); err != nil {
 			return stream, err
 		}
-		stream.Name = strings.TrimSpace(name.String())
+		stream.Name = string(bytes.TrimSpace(buf.Bytes()))
 	}
 
 	if t.Description != nil {
-		var description bytes.Buffer
-		if err := t.Description.Execute(&description, data); err != nil {
+		buf.Reset()
+		if err := t.Description.Execute(buf, data); err != nil {
 			return stream, err
 		}
-		stream.Description = newlinesRegex.ReplaceAllLiteralString(strings.TrimSpace(description.String()), "\n")
+		stream.Description = string(collapseNewlines(bytes.TrimSpace(buf.Bytes())))
 		if stream.Title != "" {
 			stream.Title = ""
 		}

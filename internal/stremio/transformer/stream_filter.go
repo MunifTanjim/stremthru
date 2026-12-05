@@ -102,12 +102,21 @@ type StreamFilter struct {
 	program *vm.Program
 }
 
+// parsedFilters holds successfully compiled programs, which are safe for
+// concurrent use.
+var parsedFilters = newParseCache[StreamFilterBlob, *vm.Program](512)
+
 func (sfb StreamFilterBlob) Parse() (*StreamFilter, error) {
 	sf := &StreamFilter{
 		Blob: sfb,
 	}
 
 	if sfb == "" {
+		return sf, nil
+	}
+
+	if program, ok := parsedFilters.get(sfb); ok {
+		sf.program = program
 		return sf, nil
 	}
 
@@ -131,6 +140,7 @@ func (sfb StreamFilterBlob) Parse() (*StreamFilter, error) {
 	}
 
 	sf.program = program
+	parsedFilters.add(sfb, program)
 	return sf, nil
 }
 
