@@ -2,6 +2,7 @@ package nntp_test
 
 import (
 	"context"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -480,4 +481,43 @@ func TestPool_AuthenticationFailed(t *testing.T) {
 	nntpErr, ok := err.(*Error)
 	require.True(t, ok)
 	assert.Equal(t, ErrorCodeAuthentication, nntpErr.Code)
+}
+
+func TestPool_AcquireCallerDeadline(t *testing.T) {
+	server := nntptest.NewServer(t, "200 NNTP Service Ready")
+	server.Start(t)
+	pool := nntptest.NewPool(t, server, &PoolConfig{MaxSize: 1})
+
+	conn, err := pool.Acquire(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(conn.Release) // before the pool closes, which waits for it
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err = pool.Acquire(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, PoolStateOnline, pool.GetState(), "caller's deadline is no provider failure")
+}
+
+func TestPool_AcquireConnectionRefused(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := listener.Addr().(*net.TCPAddr)
+	require.NoError(t, listener.Close())
+
+	pool, err := NewPool(&PoolConfig{
+		ConnectionConfig: ConnectionConfig{Host: addr.IP.String(), Port: addr.Port},
+		MaxSize:          1,
+	})
+	require.NoError(t, err)
+	defer pool.Close()
+
+	// A caller's context with a deadline yet to come does not hide the
+	// provider's failure.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = pool.Acquire(ctx)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, PoolStateOffline, pool.GetState())
 }
