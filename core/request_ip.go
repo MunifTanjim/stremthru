@@ -32,7 +32,13 @@ func getClientIPFromXForwardedFor(headers string) (string, bool) {
 		return "", false
 	}
 	for ip := range strings.SplitSeq(headers, ",") {
-		if ip, _, _ := strings.Cut(strings.TrimSpace(ip), ":"); isCorrectIP(ip) {
+		ip = strings.TrimSpace(ip)
+		if host, _, err := net.SplitHostPort(ip); err == nil {
+			ip = host
+		} else {
+			ip = strings.TrimSuffix(strings.TrimPrefix(ip, "["), "]")
+		}
+		if isCorrectIP(ip) {
 			return ip, true
 		}
 	}
