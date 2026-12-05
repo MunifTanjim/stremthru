@@ -210,6 +210,12 @@ var proxyHttpClientByTunnelType = map[config.TunnelType]*http.Client{
 }
 
 func ProxyResponse(w http.ResponseWriter, r *http.Request, url string, tunnelType config.TunnelType) (bytesWritten int64, err error) {
+	proxyHttpClient, ok := proxyHttpClientByTunnelType[tunnelType]
+	if !ok {
+		SendError(w, r, ErrorBadRequest(r, "invalid tunnel type"))
+		return
+	}
+
 	request, err := http.NewRequestWithContext(r.Context(), r.Method, url, nil)
 	if err != nil {
 		e := ErrorInternalServerError(r, "failed to create request")
@@ -219,8 +225,6 @@ func ProxyResponse(w http.ResponseWriter, r *http.Request, url string, tunnelTyp
 	}
 
 	copyHeaders(r.Header, request.Header, true)
-
-	proxyHttpClient := proxyHttpClientByTunnelType[tunnelType]
 
 	response, err := proxyHttpClient.Do(request)
 	if err != nil {
