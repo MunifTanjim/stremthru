@@ -13,6 +13,7 @@ import (
 	"github.com/MunifTanjim/stremthru/internal/anidb"
 	"github.com/MunifTanjim/stremthru/internal/anime"
 	"github.com/MunifTanjim/stremthru/internal/config"
+	logger "github.com/MunifTanjim/stremthru/internal/logger/log"
 	"github.com/MunifTanjim/stremthru/internal/server"
 	"github.com/MunifTanjim/stremthru/internal/shared"
 	stremio_transformer "github.com/MunifTanjim/stremthru/internal/stremio/transformer"
@@ -349,13 +350,58 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	streams, errs := resolveMatcherStreams(matcherStreamsParams{
+		clientIP:           core.GetRequestIP(r),
+		log:                log,
+		streamBaseUrl:      ExtractRequestBaseURL(r).JoinPath("/stremio/store/" + eud + "/_/strem/"),
+		isAnime:            isAnime,
+		isStremThruStoreId: isStremThruStoreId,
+		meta:               meta,
+		season:             season,
+		episode:            episode,
+		getContentInfo: func(m *StreamFileMatcher) (*contentInfo, error) {
+			return getStoreContentInfo(m.Store, m.StoreToken, m.MagnetId, m.ClientIP, m.IdR)
+		},
+	}, matchers)
+
+	if err := errors.Join(errs...); err != nil {
+		log.Error("failed to get stream", "error", err)
+	}
+
+	for i := range streams {
+		if streams[i] != nil {
+			res.Streams = append(res.Streams, *streams[i])
+		}
+	}
+
+	SendResponse(w, r, 200, res)
+}
+
+type matcherStreamsParams struct {
+	clientIP           string
+	log                *logger.Logger
+	streamBaseUrl      *url.URL
+	isAnime            bool
+	isStremThruStoreId bool
+	meta               *stremio.Meta
+	season             int
+	episode            int
+	getContentInfo     func(m *StreamFileMatcher) (*contentInfo, error)
+}
+
+func resolveMatcherStreams(p matcherStreamsParams, matchers []StreamFileMatcher) ([]*stremio.Stream, []error) {
+	log := p.log
+	isAnime, isStremThruStoreId := p.isAnime, p.isStremThruStoreId
+	streamBaseUrl := p.streamBaseUrl
+
 	var wg sync.WaitGroup
-	streamBaseUrl := ExtractRequestBaseURL(r).JoinPath("/stremio/store/" + eud + "/_/strem/")
 	errs := make([]error, len(matchers))
 	streams := make([]*stremio.Stream, len(matchers))
 	for i, matcher := range matchers {
 		wg.Go(func() {
-			cInfo, err := getStoreContentInfo(matcher.Store, matcher.StoreToken, matcher.MagnetId, matcher.ClientIP, matcher.IdR)
+			// each matcher resolves its own meta/season/episode
+			meta, season, episode := p.meta, p.season, p.episode
+			cInfo, err := p.getContentInfo(&matcher)
 			if err != nil {
 				errs[i] = err
 				return
@@ -371,7 +417,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 					if !isStremThruStoreId {
 						season, episode = sSeason, sEpisode
 					}
-					if mRes, err := fetchMeta(sType, sId, core.GetRequestIP(r), log); err == nil {
+					if mRes, err := fetchMeta(sType, sId, p.clientIP, log); err == nil {
 						meta = &mRes.Meta
 					} else {
 						log.Error("failed to fetch meta", "error", err)
@@ -594,15 +640,5 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 
-	if err := errors.Join(errs...); err != nil {
-		log.Error("failed to get stream", "error", err)
-	}
-
-	for i := range streams {
-		if streams[i] != nil {
-			res.Streams = append(res.Streams, *streams[i])
-		}
-	}
-
-	SendResponse(w, r, 200, res)
+	return streams, errs
 }
