@@ -84,13 +84,16 @@ const (
 	ErrorCodeNoJSONParam         ErrorCode = "NO_JSON_PARAM"
 	ErrorCodeJSONInvalid         ErrorCode = "JSON_INVALID"
 
-	ErrorCodeFreedaysInvalidCountry  ErrorCode = "FREEDAYS_INVALID_COUNTRY"
-	ErrorCodeFreedaysInvalidPhone    ErrorCode = "FREEDAYS_INVALID_PHONE"
-	ErrorCodeFreedaysInvalidProvider ErrorCode = "FREEDAYS_INVALID_PROVIDER"
-
-	ErrorCodeStreamInvalidGenId    ErrorCode = "STREAM_INVALID_GEN_ID"
-	ErrorCodeStreamInvalidStreamId ErrorCode = "STREAM_INVALID_STREAM_ID"
-	ErrorCodeDelayedInvalidId      ErrorCode = "DELAYED_INVALID_ID"
+	ErrorCodeFreedaysInvalidCountry   ErrorCode = "FREEDAYS_INVALID_COUNTRY"
+	ErrorCodeFreedaysInvalidPhone     ErrorCode = "FREEDAYS_INVALID_PHONE"
+	ErrorCodeFreedaysInvalidProvider  ErrorCode = "FREEDAYS_INVALID_PROVIDER"
+	ErrorCodeFreedaysUsedPhone        ErrorCode = "FREEDAYS_USED_PHONE"
+	ErrorCodeFreedaysAlreadyRequested ErrorCode = "FREEDAYS_ALREADY_REQUESTED"
+	ErrorCodeFreedaysInvalidStatus    ErrorCode = "FREEDAYS_INVALID_STATUS"
+	ErrorCodeFreedaysTooMuchRetries   ErrorCode = "FREEDAYS_TOO_MUCH_RETRIES"
+	ErrorCodeFreedaysInvalidCode      ErrorCode = "FREEDAYS_INVALID_CODE"
+	ErrorCodeFreedaysDenied           ErrorCode = "FREEDAYS_DENIED"
+	ErrorCodeFreedaysErrorSending     ErrorCode = "FREEDAYS_ERROR_SENDING"
 )
 
 var errorCodeByErrorCode = map[ErrorCode]core.ErrorCode{
@@ -166,9 +169,16 @@ var errorCodeByErrorCode = map[ErrorCode]core.ErrorCode{
 	ErrorCodeNoJSONParam:         core.ErrorCodeBadRequest,
 	ErrorCodeJSONInvalid:         core.ErrorCodeBadRequest,
 
-	ErrorCodeFreedaysInvalidCountry:  core.ErrorCodeBadRequest,
-	ErrorCodeFreedaysInvalidPhone:    core.ErrorCodeBadRequest,
-	ErrorCodeFreedaysInvalidProvider: core.ErrorCodeBadRequest,
+	ErrorCodeFreedaysInvalidCountry:   core.ErrorCodeBadRequest,
+	ErrorCodeFreedaysInvalidPhone:     core.ErrorCodeBadRequest,
+	ErrorCodeFreedaysInvalidProvider:  core.ErrorCodeBadRequest,
+	ErrorCodeFreedaysUsedPhone:        core.ErrorCodeConflict,
+	ErrorCodeFreedaysAlreadyRequested: core.ErrorCodeConflict,
+	ErrorCodeFreedaysInvalidStatus:    core.ErrorCodeBadRequest,
+	ErrorCodeFreedaysTooMuchRetries:   core.ErrorCodeTooManyRequests,
+	ErrorCodeFreedaysInvalidCode:      core.ErrorCodeBadRequest,
+	ErrorCodeFreedaysDenied:           core.ErrorCodeForbidden,
+	ErrorCodeFreedaysErrorSending:     core.ErrorCodeInternalServerError,
 }
 
 func TranslateErrorCode(errorCode ErrorCode) core.ErrorCode {
