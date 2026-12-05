@@ -42,8 +42,14 @@ func NewTSVDataset[T any](conf *TSVDatasetConfig[T]) *TSVDataset[T] {
 	return &ds
 }
 
-func (ds TSVDataset[T]) newReader(file *os.File) *csv.Reader {
-	r := csv.NewReader(file)
+// tsvReader keeps the read error that ended its rows; malformed rows are skipped.
+type tsvReader struct {
+	*csv.Reader
+	err error
+}
+
+func (ds TSVDataset[T]) newReader(file *os.File) *tsvReader {
+	r := &tsvReader{Reader: csv.NewReader(file)}
 	r.Comma = '\t'
 	r.ReuseRecord = true
 	if ds.has_headers {
@@ -56,20 +62,23 @@ func (ds TSVDataset[T]) newReader(file *os.File) *csv.Reader {
 	return r
 }
 
-func (ds TSVDataset[T]) nextRow(r *csv.Reader) []string {
+func (ds TSVDataset[T]) nextRow(r *tsvReader) []string {
 	for {
 		if record, err := r.Read(); err == io.EOF || err == nil {
 			if err == io.EOF {
 				return nil
 			}
 			return record
-		} else {
+		} else if perr := (*csv.ParseError)(nil); errors.As(err, &perr) {
 			ds.log.Trace("failed to read row", "error", err)
+		} else {
+			r.err = err
+			return nil
 		}
 	}
 }
 
-func (ds TSVDataset[T]) allRows(r *csv.Reader) iter.Seq[[]string] {
+func (ds TSVDataset[T]) allRows(r *tsvReader) iter.Seq[[]string] {
 	return func(yield func([]string) bool) {
 		for {
 			if row := ds.nextRow(r); row == nil || !yield(row) {
@@ -79,7 +88,7 @@ func (ds TSVDataset[T]) allRows(r *csv.Reader) iter.Seq[[]string] {
 	}
 }
 
-func (ds TSVDataset[T]) diffRows(oldR, newR *csv.Reader) iter.Seq[[]string] {
+func (ds TSVDataset[T]) diffRows(oldR, newR *tsvReader) iter.Seq[[]string] {
 	return func(yield func([]string) bool) {
 		oldRec := ds.nextRow(oldR)
 		newRec := ds.nextRow(newR)
@@ -150,6 +159,10 @@ func (ds *TSVDataset[T]) processAll() error {
 		}
 	}
 
+	if r.err != nil {
+		return aError{"failed to read file", r.err}
+	}
+
 	return ds.w.Done()
 }
 
@@ -188,6 +201,14 @@ func (ds *TSVDataset[T]) processDiff() error {
 		if err != nil {
 			return err
 		}
+	}
+
+	if newR.err != nil {
+		return aError{"failed to read new file", newR.err}
+	}
+	if lastR.err != nil {
+		// the rows after it are taken as added, so the diff is still complete
+		ds.log.Warn("failed to read last file", "error", lastR.err)
 	}
 
 	return ds.w.Done()

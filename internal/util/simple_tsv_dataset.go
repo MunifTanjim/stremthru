@@ -31,6 +31,9 @@ type SimpleTSVDatasetConfig[T any] struct {
 	Writer         *DatasetWriter[T]
 }
 
+// maxSimpleTSVLineSize is the longest line a reader accepts.
+const maxSimpleTSVLineSize = 16 * 1024 * 1024
+
 func NewSimpleTSVDataset[T any](conf *SimpleTSVDatasetConfig[T]) *SimpleTSVDataset[T] {
 	ds := SimpleTSVDataset[T]{
 		Dataset:          NewDataset((*DatasetConfig)(&conf.DatasetConfig)),
@@ -52,6 +55,7 @@ type simpleTSVReader struct {
 
 func (ds *SimpleTSVDataset[T]) newReader(file *os.File) *simpleTSVReader {
 	r := &simpleTSVReader{Scanner: bufio.NewScanner(file)}
+	r.Buffer(nil, maxSimpleTSVLineSize)
 	if ds.has_headers {
 		headers := ds.nextRow(r)
 		if !ds.is_valid_headers(headers) {
@@ -183,6 +187,10 @@ func (ds *SimpleTSVDataset[T]) processAll() error {
 		}
 	}
 
+	if err := r.Err(); err != nil {
+		return aError{"failed to read file", err}
+	}
+
 	return ds.w.Done()
 }
 
@@ -224,6 +232,14 @@ func (ds *SimpleTSVDataset[T]) processDiff() error {
 		if err != nil {
 			return err
 		}
+	}
+
+	if err := newR.Err(); err != nil {
+		return aError{"failed to read new file", err}
+	}
+	if err := lastR.Err(); err != nil {
+		// the rows after it are taken as added, so the diff is still complete
+		ds.log.Warn("failed to read last file", "error", err)
 	}
 
 	return ds.w.Done()
