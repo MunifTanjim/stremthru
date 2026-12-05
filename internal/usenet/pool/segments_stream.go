@@ -240,11 +240,41 @@ func (s *SegmentsStream) Read(p []byte) (n int, err error) {
 		return 0, io.EOF
 	}
 
-	for n < len(p) && s.readErr == nil {
+	read, err := s.advance(p, int64(len(p)))
+	return int(read), err
+}
+
+// discard reads past the next n bytes, as io.CopyN to io.Discard does,
+// without copying them.
+func (s *SegmentsStream) discard(n int64) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return 0, io.EOF
+	}
+
+	skipped, err := s.advance(nil, n)
+	if err == nil && skipped < n {
+		// advance stops short only at the end of the stream.
+		err = s.readErr
+	}
+	return skipped, err
+}
+
+// advance moves the stream up to n bytes ahead, copying them into p unless
+// p is nil. It returns the bytes it moved past, and the error that ended the
+// stream only when it moved past none. The caller holds mu.
+func (s *SegmentsStream) advance(p []byte, n int64) (int64, error) {
+	var moved int64
+	for moved < n && s.readErr == nil {
 		if s.currPos < len(s.currData) {
-			copied := copy(p[n:], s.currData[s.currPos:])
-			s.currPos += copied
-			n += copied
+			step := int(min(int64(len(s.currData)-s.currPos), n-moved))
+			if p != nil {
+				copy(p[moved:], s.currData[s.currPos:s.currPos+step])
+			}
+			s.currPos += step
+			moved += int64(step)
 			continue
 		}
 
@@ -281,8 +311,8 @@ func (s *SegmentsStream) Read(p []byte) (n int, err error) {
 		s.currPos = 0
 	}
 
-	if n > 0 {
-		return n, nil
+	if moved > 0 {
+		return moved, nil
 	}
 	return 0, s.readErr
 }
