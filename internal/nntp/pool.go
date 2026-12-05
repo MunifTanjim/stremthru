@@ -431,6 +431,15 @@ func (pc *PooledConnection) Release() {
 	pc.resource.Release()
 }
 
+// releaseUnused returns a connection that was not used to the pool, with its
+// idle and stale times unchanged.
+func (pc *PooledConnection) releaseUnused() {
+	if pc.released.Swap(true) {
+		return
+	}
+	pc.resource.ReleaseUnused()
+}
+
 func (pc *PooledConnection) Destroy() {
 	if pc.released.Swap(true) {
 		return

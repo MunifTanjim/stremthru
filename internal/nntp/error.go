@@ -196,4 +196,5 @@ func isClosingStatus(code int) bool {
 
 var (
 	ErrPoolNotOnline = errors.New("Pool is not online")
+	ErrNoPools       = errors.New("no pools to acquire from")
 )
