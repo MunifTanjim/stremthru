@@ -64,11 +64,11 @@ func (p *Pool) streamFile(
 
 	switch fileType {
 	case FileTypePlain:
-		return p.streamPlainFile(ctx, file, config)
+		return p.streamPlainFile(ctx, file, config, firstSegment)
 	case FileTypeRAR:
-		return p.streamRARFile(ctx, nzbDoc, config)
+		return p.streamRARFile(ctx, nzbDoc, config, file, firstSegment)
 	case FileType7z:
-		return p.stream7zFile(ctx, nzbDoc, config)
+		return p.stream7zFile(ctx, nzbDoc, config, file, firstSegment)
 	default:
 		return nil, fmt.Errorf("unsupported file type: %s", fileType)
 	}
@@ -91,24 +91,26 @@ func (p *Pool) fetchFirstSegment(
 	return data, nil
 }
 
+// streamPlainFile streams file. firstSegment is the file's first segment
+// when the caller fetched it already, else nil.
 func (p *Pool) streamPlainFile(
 	ctx context.Context,
 	file *nzb.File,
 	config *StreamConfig,
+	firstSegment *SegmentData,
 ) (*Stream, error) {
 	filename := file.Name()
 
 	p.Log.Trace("creating stream", "stream_type", "plain", "filename", filename, "segment_count", file.SegmentCount())
 
-	stream, err := NewFileStream(
-		ctx,
-		p,
-		file,
-		config.SegmentBufferSize,
-	)
-	if err != nil {
-		return nil, err
+	if firstSegment == nil {
+		var err error
+		firstSegment, err = p.fetchFirstSegment(ctx, file)
+		if err != nil {
+			return nil, err
+		}
 	}
+	stream := newFileStream(ctx, p, file, config.SegmentBufferSize, firstSegment.FileSize)
 
 	return &Stream{
 		ReadSeekCloser: stream,
@@ -282,16 +284,21 @@ func (nas *nestedArchiveStream) Close() error {
 	return errors.Join(streamErr, archiveErr)
 }
 
+// streamRARFile streams from the RAR archive of nzbDoc. firstSegment is the
+// first segment of file, one of its volumes.
 func (p *Pool) streamRARFile(
 	ctx context.Context,
 	nzbDoc *nzb.NZB,
 	config *StreamConfig,
+	file *nzb.File,
+	firstSegment *SegmentData,
 ) (*Stream, error) {
 	ufs := NewUsenetFS(ctx, &UsenetFSConfig{
 		NZB:               nzbDoc,
 		Pool:              p,
 		SegmentBufferSize: config.SegmentBufferSize,
 	})
+	ufs.setFileSize(file, firstSegment.FileSize)
 	archive := NewUsenetRARArchive(ufs)
 	if err := archive.Open(config.Password); err != nil {
 		return nil, err
@@ -299,16 +306,21 @@ func (p *Pool) streamRARFile(
 	return p.streamArchiveFile(archive, FileTypeRAR)
 }
 
+// stream7zFile streams from the 7z archive of nzbDoc. firstSegment is the
+// first segment of file, one of its volumes.
 func (p *Pool) stream7zFile(
 	ctx context.Context,
 	nzbDoc *nzb.NZB,
 	config *StreamConfig,
+	file *nzb.File,
+	firstSegment *SegmentData,
 ) (*Stream, error) {
 	ufs := NewUsenetFS(ctx, &UsenetFSConfig{
 		NZB:               nzbDoc,
 		Pool:              p,
 		SegmentBufferSize: config.SegmentBufferSize,
 	})
+	ufs.setFileSize(file, firstSegment.FileSize)
 	archive := NewUsenetSevenZipArchive(ufs)
 	if err := archive.Open(config.Password); err != nil {
 		return nil, err
@@ -512,7 +524,7 @@ func (p *Pool) StreamByContentPath(
 	}
 
 	if len(pathParts) == 1 {
-		return p.streamPlainFile(ctx, file, config)
+		return p.streamPlainFile(ctx, file, config, nil)
 	}
 
 	if contentFile == nil {
@@ -536,6 +548,7 @@ func (p *Pool) StreamByContentPath(
 		Pool:              p,
 		SegmentBufferSize: config.SegmentBufferSize,
 	})
+	ufs.setFileSize(archiveFile, firstSegment.FileSize)
 
 	var aliases map[string]string
 	for _, part := range contentFile.Parts {
@@ -607,10 +620,7 @@ func (p *Pool) StreamSegments(
 		return nil, err
 	}
 
-	stream, err := NewFileStream(ctx, p, f, conf.BufferSize)
-	if err != nil {
-		return nil, err
-	}
+	stream := newFileStream(ctx, p, f, conf.BufferSize, firstSegment.FileSize)
 
 	return &StreamSegmentsResult{
 		ReadCloser: stream,

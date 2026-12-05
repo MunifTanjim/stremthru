@@ -93,15 +93,25 @@ func NewFileStream(
 	file *nzb.File,
 	bufferSize int64,
 ) (*FileStream, error) {
-	if bufferSize <= 0 {
-		bufferSize = config.Newz.StreamBufferSize
-	}
-
 	firstSegment, err := pool.fetchFirstSegment(ctx, file)
 	if err != nil {
 		return nil, err
 	}
-	fileSize := firstSegment.FileSize
+	return newFileStream(ctx, pool, file, bufferSize, firstSegment.FileSize), nil
+}
+
+// newFileStream is NewFileStream for a file whose size, from the yEnc header
+// of any of its segments, the caller has already.
+func newFileStream(
+	ctx context.Context,
+	pool *Pool,
+	file *nzb.File,
+	bufferSize int64,
+	fileSize int64,
+) *FileStream {
+	if bufferSize <= 0 {
+		bufferSize = config.Newz.StreamBufferSize
+	}
 
 	fileLog.Trace("file stream - created", "segment_count", file.SegmentCount(), "file_size", fileSize, "buffer_size", bufferSize)
 
@@ -128,7 +138,7 @@ func NewFileStream(
 
 		ctx:    ctx,
 		cancel: cancel,
-	}, nil
+	}
 }
 
 func (s *FileStream) Read(p []byte) (n int, err error) {
