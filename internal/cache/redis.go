@@ -66,7 +66,8 @@ func (cache *RedisCache[V]) Add(key string, value V) error {
 }
 
 func (cache *RedisCache[V]) AddWithLifetime(key string, value V, lifetime time.Duration) error {
-	if key == "" {
+	// go-redis/cache replaces a ttl below a second with its 1h default
+	if key == "" || lifetime < time.Second {
 		return nil
 	}
 
