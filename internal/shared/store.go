@@ -3,6 +3,7 @@ package shared
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -261,6 +262,9 @@ func getUserCredsFromJWT(t *jwt.Token) (user, password string, err error) {
 		return "", "", err
 	}
 	password = config.Auth.GetPassword(user)
+	if password == "" {
+		return "", "", fmt.Errorf("%w: unknown subject", jwt.ErrTokenInvalidClaims)
+	}
 	return user, password, nil
 }
 
@@ -279,7 +283,7 @@ func UnwrapProxyLinkToken(encodedToken string) (user string, link string, header
 			return "", "", nil, "", err
 		}
 		user, pass, _ := strings.Cut(proxyLink.User, ":")
-		if pass != config.Auth.GetPassword(user) {
+		if pass == "" || pass != config.Auth.GetPassword(user) {
 			err := core.NewAPIError("unauthorized")
 			err.StatusCode = http.StatusUnauthorized
 			return "", "", nil, "", err
