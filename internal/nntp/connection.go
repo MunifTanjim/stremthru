@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/textproto"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -47,7 +48,17 @@ type Connection struct {
 	connected     bool
 	authenticated bool
 	currentGroup  string
+	// staleAt is when the connection is dropped instead of handed out. It
+	// moves keepAliveTime ahead each time the connection goes back to the
+	// pool in step with the server, so only idle connections go stale.
 	staleAt       time.Time
+	keepAliveTime time.Duration
+
+	// reusable reports whether the last response was read in full, without
+	// a transport error, so the next command can go out without a health
+	// check. A response may end after the connection went back to the pool,
+	// hence atomic.
+	reusable atomic.Bool
 }
 
 func setTCPOptions(conn net.Conn, keepAliveTime time.Duration) error {
@@ -157,6 +168,7 @@ func (c *Connection) Connect(ctx context.Context, config *ConnectionConfig) erro
 	}
 
 	c.connected = true
+	c.keepAliveTime = keepAliveTime
 	c.staleAt = time.Now().Add(keepAliveTime)
 
 	if config.Username != "" {
@@ -165,6 +177,9 @@ func (c *Connection) Connect(ctx context.Context, config *ConnectionConfig) erro
 			return err
 		}
 	}
+
+	// A new connection takes the health check before its first use.
+	c.reusable.Store(false)
 
 	return nil
 }
@@ -210,6 +225,7 @@ func (c *Connection) cmd(cmd string, args ...string) CmdResult {
 		}
 	}
 	command := b.String()
+	c.reusable.Store(false)
 	id, err := c.conn.Cmd("%s", command)
 	result := CmdResult{c, command, id, err}
 	if result.err != nil {
