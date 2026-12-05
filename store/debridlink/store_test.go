@@ -87,6 +87,8 @@ var listTestCases = []listTestCase{
 	{"offset on page boundary", 150, 100, 10, idRange(100, 110), 150, []int{1}},
 	{"offset past items in last page", 150, 180, 10, idRange(0, 0), 150, []int{1}},
 	{"offset past last page", 150, 250, 10, idRange(0, 0), 200, []int{2}},
+	{"negative offset", 150, -1, 10, idRange(0, 10), 200, []int{0}},
+	{"negative limit", 150, 0, -1, idRange(0, 0), 200, []int{0}},
 }
 
 func TestListMagnets(t *testing.T) {
