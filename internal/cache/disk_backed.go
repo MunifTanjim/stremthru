@@ -154,12 +154,21 @@ func (c *diskBackedCache[V]) AddWithLifetime(key string, value V, lifetime time.
 }
 
 func (c *diskBackedCache[V]) Get(key string, value *V) bool {
-	data, err := os.ReadFile(c.getFilePath(key))
+	// A key without an entry is a miss, even when its file is on disk. The
+	// entry is set before the file is written, and its removal deletes the
+	// file, but an entry removed between the two leaves the file behind
+	// until cleanOrphaned runs at the next load.
+	if _, found := c.otter.GetEntryQuietly(key); !found {
+		return false
+	}
+	f, err := os.Open(c.getFilePath(key))
 	if err != nil {
 		c.otter.Invalidate(key)
 		return false
 	}
-	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(value); err != nil {
+	defer f.Close()
+	// Decoding from the file skips a copy of the whole file in memory.
+	if err := gob.NewDecoder(f).Decode(value); err != nil {
 		return false
 	}
 	return true
