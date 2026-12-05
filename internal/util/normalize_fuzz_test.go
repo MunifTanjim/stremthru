@@ -20,3 +20,17 @@ func FuzzNormalizeSize(f *testing.F) {
 	})
 }
 
+func FuzzNormalizeASCII(f *testing.F) {
+	for _, seed := range []string{"", "Hello World!", `"Quoted" 'String'`, "   Multiple    Spaces   ", "Special_characters-are_here.", "a'b\"c", "--x--", "\t\n\x00\x7f"} {
+		f.Add(seed)
+	}
+	sn := NewStringNormalizer()
+	f.Fuzz(func(t *testing.T, input string) {
+		if !isASCII(input) {
+			return
+		}
+		if actual, expected := normalizeASCII(input), sn.normalize(input); actual != expected {
+			t.Fatalf("normalizeASCII(%q) = %q, expected %q", input, actual, expected)
+		}
+	})
+}

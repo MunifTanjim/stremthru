@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/agnivade/levenshtein"
 	fuzzy "github.com/paul-mannino/go-fuzzywuzzy"
@@ -42,6 +43,13 @@ type StringNormalizer struct {
 }
 
 func (sn *StringNormalizer) Normalize(input string) string {
+	if isASCII(input) {
+		return normalizeASCII(input)
+	}
+	return sn.normalize(input)
+}
+
+func (sn *StringNormalizer) normalize(input string) string {
 	input = strings.ToLower(input)
 	input = quoteRegex.ReplaceAllLiteralString(input, "")
 	if result, _, err := transform.String(sn.t, input); err == nil {
@@ -50,6 +58,43 @@ func (sn *StringNormalizer) Normalize(input string) string {
 	input = fuzzy.Cleanse(input, false)
 	input = separatorRegex.ReplaceAllLiteralString(input, " ")
 	return strings.TrimSpace(input)
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeASCII is Normalize for ASCII input in a single pass: the unicode
+// transform is a no-op, quotes are dropped, letters are lowercased, and every
+// run of other characters becomes one space, trimmed at both ends.
+func normalizeASCII(input string) string {
+	var sb strings.Builder
+	sb.Grow(len(input))
+	pendingSpace := false
+	for i := range len(input) {
+		c := input[i]
+		switch {
+		case c == '\'' || c == '"':
+			continue
+		case 'A' <= c && c <= 'Z':
+			c += 'a' - 'A'
+		case 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+		default:
+			pendingSpace = sb.Len() > 0
+			continue
+		}
+		if pendingSpace {
+			sb.WriteByte(' ')
+			pendingSpace = false
+		}
+		sb.WriteByte(c)
+	}
+	return sb.String()
 }
 
 func NewStringNormalizer() *StringNormalizer {
