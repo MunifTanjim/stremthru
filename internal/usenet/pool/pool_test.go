@@ -65,14 +65,7 @@ func setupServerArticleNotFound(server *nntptest.Server, messageId string) {
 }
 
 func countBodyRequests(server *nntptest.Server, messageId string) int {
-	count := 0
-	expectedCmd := "BODY <" + messageId + ">"
-	for _, cmd := range server.GetRequestCommands() {
-		if cmd == expectedCmd {
-			count++
-		}
-	}
-	return count
+	return server.GetRequestCommands().Count("BODY <" + messageId + ">")
 }
 
 func TestFetchSegment_RoundRobinOnConnectionError(t *testing.T) {

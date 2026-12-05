@@ -428,6 +428,12 @@ func (p *Pool) fetchSegment(ctx context.Context, segment *nzb.Segment, groups []
 			fetchStart := time.Now()
 			article, err := conn.Body("<" + messageId + ">")
 			if err != nil {
+				// The caller's context ended while a dropped connection was
+				// being replaced; this is not a provider failure.
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					conn.Destroy()
+					return nil, err
+				}
 				errs = append(errs, err)
 				if isArticleNotFoundError(err) {
 					providerId := conn.ProviderId()

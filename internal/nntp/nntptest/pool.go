@@ -6,7 +6,7 @@ import (
 	"github.com/MunifTanjim/stremthru/internal/nntp"
 )
 
-func NewPool(t *testing.T, server *Server, conf *nntp.PoolConfig) *nntp.Pool {
+func NewPool(t testing.TB, server *Server, conf *nntp.PoolConfig) *nntp.Pool {
 	t.Helper()
 
 	conf.ConnectionConfig.Host = server.Host()

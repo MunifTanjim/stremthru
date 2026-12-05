@@ -285,12 +285,26 @@ func (p *Pool) PurgeStaleIdles() {
 			p.Log.Trace("purging stale idle connection", "provider", p.Id())
 			res.Destroy()
 		} else {
-			res.Release()
+			// Keep the idle time, which decides whether Acquire checks
+			// the connection.
+			res.ReleaseUnused()
 		}
 	}
 }
 
+// maxIdleWithoutHealthCheck is how long a connection whose last response was
+// read in full may sit idle and still be handed out without a health check.
+const maxIdleWithoutHealthCheck = 30 * time.Second
+
 func (p *Pool) Acquire(ctx context.Context) (*PooledConnection, error) {
+	return p.acquire(ctx, false)
+}
+
+// acquire returns a connection. A connection released after a response read
+// in full, less than maxIdleWithoutHealthCheck ago, skips the health check
+// unless forceHealthCheck. See runReplacingIfDropped for what happens if the
+// server dropped it meanwhile.
+func (p *Pool) acquire(ctx context.Context, forceHealthCheck bool) (*PooledConnection, error) {
 	maxRetries := 3 + int(p.pool.Stat().IdleResources())
 
 	errs := []error{}
@@ -310,6 +324,7 @@ func (p *Pool) Acquire(ctx context.Context) (*PooledConnection, error) {
 				Connection: res.Value(),
 				resource:   res,
 				pool:       p,
+				ctx:        ctx,
 			}
 
 			if conn.isStale() {
@@ -318,10 +333,15 @@ func (p *Pool) Acquire(ctx context.Context) (*PooledConnection, error) {
 				continue
 			}
 
-			// Health check using DATE command - simple, read-only, and widely supported.
-			// Note: DATE is optional per RFC 3977 but supported by most usenet servers.
-			p.Log.Trace("Acquire - health check", "provider", p.Id())
-			_, err = conn.Date()
+			if !forceHealthCheck && conn.reusable.Load() && res.IdleDuration() < maxIdleWithoutHealthCheck {
+				p.Log.Trace("Acquire - health check skipped", "provider", p.Id())
+				conn.Connection.unchecked = true
+			} else {
+				// Health check using DATE command - simple, read-only, and widely supported.
+				// Note: DATE is optional per RFC 3977 but supported by most usenet servers.
+				p.Log.Trace("Acquire - health check", "provider", p.Id())
+				_, err = conn.Connection.Date()
+			}
 		}
 
 		if err == nil {
@@ -394,6 +414,11 @@ type PooledConnection struct {
 	resource *puddle.Resource[*Connection]
 	pool     *Pool
 	released atomic.Bool
+
+	// ctx is the context the connection was acquired with, used to acquire
+	// a replacement. It is held past Acquire, so a connection must be used
+	// within the scope of that context.
+	ctx context.Context
 }
 
 func (pc *PooledConnection) Release() {
@@ -417,6 +442,143 @@ func (pc *PooledConnection) Hijack() *Connection {
 	pc.resource.Hijack()
 	return pc.Connection
 }
+
+// runReplacingIfDropped runs a command. If the connection skipped the health
+// check and the server dropped it while idle, the command runs again on a
+// health-checked replacement from the same pool. The retry is only for
+// commands that do not depend on the current article, which a replacement
+// does not have.
+func runReplacingIfDropped[T any](pc *PooledConnection, retryable bool, run func(c *Connection) (T, error)) (T, error) {
+	unchecked := pc.Connection.unchecked
+	v, err := run(pc.Connection)
+	if !unchecked || !retryable || err == nil || !isConnectionError(err) {
+		return v, err
+	}
+	if err = pc.replace(err); err != nil {
+		return v, err
+	}
+	return run(pc.Connection)
+}
+
+// replace destroys the connection, after cmdErr, and takes a health-checked
+// replacement from the same pool, in the group the connection had selected.
+// If no replacement can be had, it returns cmdErr joined with the reason,
+// and pc is left on a connection that is not connected.
+func (pc *PooledConnection) replace(cmdErr error) error {
+	pc.pool.Log.Trace("connection dropped while idle, replacing", "error", cmdErr, "provider", pc.pool.Id())
+
+	group := pc.currentGroup
+	pc.Destroy()
+	// The destroyed connection is closed in the background.
+	pc.Connection = &Connection{}
+
+	next, err := pc.pool.acquire(pc.ctx, true)
+	if err != nil {
+		return errors.Join(cmdErr, err)
+	}
+	if group != "" && next.currentGroup != group {
+		if _, err := next.Connection.Group(group); err != nil {
+			next.Destroy()
+			return errors.Join(cmdErr, err)
+		}
+	}
+
+	pc.Connection = next.Connection
+	pc.resource = next.resource
+	pc.released.Store(false)
+	return nil
+}
+
+type statResult struct {
+	number    int64
+	messageId string
+}
+
+func (pc *PooledConnection) Capabilities() (*Capabilities, error) {
+	return runReplacingIfDropped(pc, true, (*Connection).Capabilities)
+}
+
+func (pc *PooledConnection) Date() (*time.Time, error) {
+	return runReplacingIfDropped(pc, true, (*Connection).Date)
+}
+
+func (pc *PooledConnection) List(keyword ListKeyword, argument string) ([]string, error) {
+	return runReplacingIfDropped(pc, true, func(c *Connection) ([]string, error) {
+		return c.List(keyword, argument)
+	})
+}
+
+func (pc *PooledConnection) ListActive(wildmat string) ([]NewsGroupActive, error) {
+	return runReplacingIfDropped(pc, true, func(c *Connection) ([]NewsGroupActive, error) {
+		return c.ListActive(wildmat)
+	})
+}
+
+func (pc *PooledConnection) ListActiveTimes(wildmat string) ([]NewsGroupActiveTime, error) {
+	return runReplacingIfDropped(pc, true, func(c *Connection) ([]NewsGroupActiveTime, error) {
+		return c.ListActiveTimes(wildmat)
+	})
+}
+
+func (pc *PooledConnection) ListNewsGroups(wildmat string) ([]NewsGroup, error) {
+	return runReplacingIfDropped(pc, true, func(c *Connection) ([]NewsGroup, error) {
+		return c.ListNewsGroups(wildmat)
+	})
+}
+
+func (pc *PooledConnection) ListDistribPats() ([]DistribPat, error) {
+	return runReplacingIfDropped(pc, true, (*Connection).ListDistribPats)
+}
+
+func (pc *PooledConnection) Group(name string) (*SelectedNewsGroup, error) {
+	return runReplacingIfDropped(pc, true, func(c *Connection) (*SelectedNewsGroup, error) {
+		return c.Group(name)
+	})
+}
+
+// Article, Head, Body, Stat and Over run again on a replacement only with a
+// spec: an empty spec means the current article.
+
+func (pc *PooledConnection) Article(spec string) (*Article, error) {
+	return runReplacingIfDropped(pc, spec != "", func(c *Connection) (*Article, error) {
+		return c.Article(spec)
+	})
+}
+
+func (pc *PooledConnection) Head(spec string) (*Article, error) {
+	return runReplacingIfDropped(pc, spec != "", func(c *Connection) (*Article, error) {
+		return c.Head(spec)
+	})
+}
+
+func (pc *PooledConnection) Body(spec string) (*Article, error) {
+	return runReplacingIfDropped(pc, spec != "", func(c *Connection) (*Article, error) {
+		return c.Body(spec)
+	})
+}
+
+func (pc *PooledConnection) Stat(spec string) (int64, string, error) {
+	r, err := runReplacingIfDropped(pc, spec != "", func(c *Connection) (statResult, error) {
+		number, messageId, err := c.Stat(spec)
+		return statResult{number, messageId}, err
+	})
+	return r.number, r.messageId, err
+}
+
+func (pc *PooledConnection) Over(rangeSpec string) ([]ArticleOverview, error) {
+	return runReplacingIfDropped(pc, rangeSpec != "", func(c *Connection) ([]ArticleOverview, error) {
+		return c.Over(rangeSpec)
+	})
+}
+
+func (pc *PooledConnection) ListGroup(name, rangeSpec string) ([]int64, error) {
+	return runReplacingIfDropped(pc, true, func(c *Connection) ([]int64, error) {
+		return c.ListGroup(name, rangeSpec)
+	})
+}
+
+// Next and Last move the current article, which a replacement does not
+// have, so they never run again on one.
 
 func (pc *PooledConnection) CurrentGroup() string {
 	return pc.currentGroup
