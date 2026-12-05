@@ -105,17 +105,26 @@ func (ds *Dataset) ensureDownloadDir() error {
 	return nil
 }
 
+// partialFileSuffix marks a file that is still being written.
+const partialFileSuffix = ".partial"
+
 func (ds Dataset) list(includeArchives bool) ([]string, error) {
 	filenames, err := fs.Glob(os.DirFS(ds.download_dir), "*-"+ds.Name)
 	if err != nil {
 		return nil, err
 	}
-	if includeArchives && ds.archive_ext != "" {
-		archiveFilenames, err := fs.Glob(os.DirFS(ds.download_dir), "*-"+ds.Name+ds.archive_ext)
-		if err != nil {
-			return nil, err
+	if includeArchives {
+		patterns := []string{"*-" + ds.Name + partialFileSuffix}
+		if ds.archive_ext != "" {
+			patterns = append(patterns, "*-"+ds.Name+ds.archive_ext, "*-"+ds.Name+ds.archive_ext+partialFileSuffix)
 		}
-		filenames = append(filenames, archiveFilenames...)
+		for _, pattern := range patterns {
+			matches, err := fs.Glob(os.DirFS(ds.download_dir), pattern)
+			if err != nil {
+				return nil, err
+			}
+			filenames = append(filenames, matches...)
+		}
 	}
 	return filenames, nil
 }
@@ -246,14 +255,11 @@ func (ds *Dataset) download() error {
 		}
 		defer resp.Body.Close()
 
-		out, err := os.Create(dlFilePath)
-		if err != nil {
-			return err
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			return fmt.Errorf("unexpected response status: %s", resp.Status)
 		}
-		defer out.Close()
 
-		_, err = io.Copy(out, resp.Body)
-		if err != nil {
+		if err := writeFile(dlFilePath, resp.Body); err != nil {
 			return err
 		}
 		ds.log.Info("downloaded", "filename", dlFilename)
@@ -261,54 +267,12 @@ func (ds *Dataset) download() error {
 		ds.log.Info("found already downloaded", "filename", dlFilename)
 	}
 
-	switch ds.archive_ext {
-	case ".gz":
+	if ds.archive_ext != "" {
 		ds.log.Info("extracting...", "filename", filename)
-		f, err := os.Open(dlFilePath)
-		if err != nil {
+		if err := ds.extract(dlFilePath, filePath); err != nil {
+			// a corrupt download must not be reused by the next run
+			ds.removeFile(dlFilename)
 			return err
-		}
-		defer f.Close()
-
-		gzr, err := gzip.NewReader(f)
-		if err != nil {
-			return err
-		}
-		defer gzr.Close()
-
-		out, err := os.Create(filePath)
-		if err != nil {
-			return err
-		}
-		defer out.Close()
-
-		_, err = io.Copy(out, gzr)
-		if err != nil {
-			return nil
-		}
-		ds.log.Info("extracted", "filename", filename)
-
-		ds.removeFile(dlFilename)
-	case ".xz":
-		ds.log.Info("extracting...", "filename", filename)
-		f, err := os.Open(dlFilePath)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-
-		xzr := xz.NewReader(f)
-		defer xzr.Close()
-
-		out, err := os.Create(filePath)
-		if err != nil {
-			return err
-		}
-		defer out.Close()
-
-		_, err = io.Copy(out, xzr)
-		if err != nil {
-			return nil
 		}
 		ds.log.Info("extracted", "filename", filename)
 
@@ -316,6 +280,52 @@ func (ds *Dataset) download() error {
 	}
 
 	return nil
+}
+
+func (ds Dataset) extract(dlFilePath, filePath string) error {
+	f, err := os.Open(dlFilePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	var r io.Reader
+	switch ds.archive_ext {
+	case ".gz":
+		gzr, err := gzip.NewReader(f)
+		if err != nil {
+			return err
+		}
+		defer gzr.Close()
+		r = gzr
+	case ".xz":
+		xzr := xz.NewReader(f)
+		defer xzr.Close()
+		r = xzr
+	}
+	return writeFile(filePath, r)
+}
+
+// writeFile writes r to filePath through a partial file renamed once
+// complete, so a failed or interrupted write never leaves a partial file at
+// filePath for a later run to take as complete.
+func writeFile(filePath string, r io.Reader) error {
+	partialPath := filePath + partialFileSuffix
+	out, err := os.Create(partialPath)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, r)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(partialPath, filePath)
+	}
+	if err != nil {
+		os.Remove(partialPath)
+	}
+	return err
 }
 
 func (ds *Dataset) Init() error {
