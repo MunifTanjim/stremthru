@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MunifTanjim/stremthru/core"
 	"github.com/MunifTanjim/stremthru/internal/config"
@@ -145,17 +146,31 @@ func SendXML(w http.ResponseWriter, r *http.Request, statusCode int, v any) {
 	}
 }
 
+var ipHeaderNames = []string{"x-client-ip", "x-forwarded-for", "cf-connecting-ip", "do-connecting-ip", "fastly-client-ip", "true-client-ip", "x-real-ip", "x-cluster-client-ip", "x-forwarded", "forwarded-for", "forwarded", "x-appengine-user-ip", "cf-pseudo-ipv4"}
+
+// isIPHeader reports whether strings.ToLower(key) is one of ipHeaderNames.
+func isIPHeader(key string) bool {
+	for i := range len(key) {
+		if key[i] >= utf8.RuneSelf {
+			return slices.Contains(ipHeaderNames, strings.ToLower(key))
+		}
+	}
+	for _, name := range ipHeaderNames {
+		if len(name) == len(key) && strings.EqualFold(name, key) {
+			return true
+		}
+	}
+	return false
+}
+
 func copyHeaders(src http.Header, dest http.Header, stripIpHeaders bool) {
 	for key, values := range src {
-		if stripIpHeaders {
-			switch strings.ToLower(key) {
-			case "x-client-ip", "x-forwarded-for", "cf-connecting-ip", "do-connecting-ip", "fastly-client-ip", "true-client-ip", "x-real-ip", "x-cluster-client-ip", "x-forwarded", "forwarded-for", "forwarded", "x-appengine-user-ip", "cf-pseudo-ipv4":
-				continue
-			}
+		if len(values) == 0 || (stripIpHeaders && isIPHeader(key)) {
+			continue
 		}
-		for _, value := range values {
-			dest.Add(key, value)
-		}
+		// same as dest.Add for each value
+		key = http.CanonicalHeaderKey(key)
+		dest[key] = append(dest[key], values...)
 	}
 }
 
