@@ -197,6 +197,22 @@ func isConnectionError(err error) bool {
 	return false
 }
 
+// isTransportError reports whether err shows the connection itself is gone:
+// closed or reset by the peer, or broken, rather than refused by the server.
+func isTransportError(err error) bool {
+	if errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ETIMEDOUT) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) {
+		return true
+	}
+
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
 var (
 	ErrPoolNotOnline = errors.New("Pool is not online")
 )

@@ -3,6 +3,7 @@ package nntp
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"net/textproto"
 	"time"
@@ -83,14 +84,60 @@ type bodyReadCloser struct {
 	textproto.Reader
 	r      *CmdResult
 	closed bool
+
+	// complete is set once ReadAll read the body through its terminator.
+	complete bool
+	// tail holds the last bytes Read returned, to spot the terminator.
+	tail    [len(bodyTerminator)]byte
+	tailLen int
+	read    int64
 }
 
+// bodyTerminator ends a multi-line response. A body line that starts with a
+// dot is dot-stuffed, so these bytes appear only at the end of a body. An
+// empty body is the terminator line alone.
+const bodyTerminator = "\r\n.\r\n"
+
 func (r *bodyReadCloser) ReadAll() (body []byte, err error) {
-	return r.Reader.ReadDotBytes()
+	body, err = r.Reader.ReadDotBytes()
+	if err == nil {
+		r.complete = true
+	}
+	return body, err
 }
 
 func (r *bodyReadCloser) Read(p []byte) (n int, err error) {
-	return r.Reader.R.Read(p)
+	n, err = r.Reader.R.Read(p)
+	if n > 0 {
+		r.trackTail(p[:n])
+	}
+	return n, err
+}
+
+func (r *bodyReadCloser) trackTail(b []byte) {
+	r.read += int64(len(b))
+	if len(b) >= len(r.tail) {
+		r.tailLen = copy(r.tail[:], b[len(b)-len(r.tail):])
+		return
+	}
+	keep := min(r.tailLen, len(r.tail)-len(b))
+	copy(r.tail[:], r.tail[r.tailLen-keep:r.tailLen])
+	r.tailLen = keep + copy(r.tail[keep:], b)
+}
+
+// readToEnd reports whether the body was read through its terminator and no
+// further, so the next response starts at the next byte.
+func (r *bodyReadCloser) readToEnd() bool {
+	if r.complete {
+		return true
+	}
+	if r.Reader.R.Buffered() != 0 {
+		return false
+	}
+	if r.read == int64(len(bodyTerminator)-2) {
+		return string(r.tail[:r.tailLen]) == bodyTerminator[2:]
+	}
+	return string(r.tail[:r.tailLen]) == bodyTerminator
 }
 
 func (r *bodyReadCloser) Close() error {
@@ -98,15 +145,37 @@ func (r *bodyReadCloser) Close() error {
 		return nil
 	}
 	r.closed = true
+	r.r.c.reusable.Store(r.readToEnd())
 	r.r.c.conn.EndResponse(r.r.id)
 	return nil
 }
+
+// isErrorStatus reports whether err is an error status the server answered
+// with. Such a response is one line, so the connection stays in step, unless
+// the server reports that it is closing it.
+func isErrorStatus(err error) bool {
+	var tperr *textproto.Error
+	if !errors.As(err, &tperr) {
+		return false
+	}
+	switch tperr.Code {
+	case StatusServiceTemporarilyUnavailable, StatusServicePermanentlyUnavailable:
+		return false
+	}
+	return tperr.Code >= 400
+}
+
+// Each response reader records, before it ends the response, whether the
+// response was read in full, so that the pool can hand the connection out
+// again without a health check.
 
 func (r *CmdResult) readCodeLine(expectCode int) (code int, line string, err error) {
 	r.c.conn.StartResponse(r.id)
 	defer r.c.conn.EndResponse(r.id)
 
-	return r.c.conn.ReadCodeLine(expectCode)
+	code, line, err = r.c.conn.ReadCodeLine(expectCode)
+	r.c.reusable.Store(err == nil || isErrorStatus(err))
+	return code, line, err
 }
 
 func (r *CmdResult) readCodeLineAndDotLines(expectCode int) (code int, message string, lines []string, err error) {
@@ -115,10 +184,12 @@ func (r *CmdResult) readCodeLineAndDotLines(expectCode int) (code int, message s
 
 	code, message, err = r.c.conn.ReadCodeLine(expectCode)
 	if err != nil {
+		r.c.reusable.Store(isErrorStatus(err))
 		return code, message, nil, err
 	}
 
 	lines, err = r.c.conn.ReadDotLines()
+	r.c.reusable.Store(err == nil)
 	if err != nil {
 		return code, message, nil, err
 	}
@@ -130,9 +201,13 @@ func (r *CmdResult) readCodeLineAndHeadersAndBody(expectCode int) (code int, mes
 
 	code, message, err = r.c.conn.ReadCodeLine(expectCode)
 	if err != nil {
+		r.c.reusable.Store(isErrorStatus(err))
 		r.c.conn.EndResponse(r.id)
 		return code, message, nil, nil, err
 	}
+
+	// The body's Close records whether it was read in full.
+	r.c.reusable.Store(false)
 
 	headers, err = r.c.conn.ReadMIMEHeader()
 	if err != nil {
@@ -153,8 +228,13 @@ func (r *CmdResult) readCodeLineAndHeaders(expectCode int) (code int, message st
 
 	code, message, err = r.c.conn.ReadCodeLine(expectCode)
 	if err != nil {
+		r.c.reusable.Store(isErrorStatus(err))
 		return code, message, nil, err
 	}
+
+	// The headers end at the first blank line, which need not be the end
+	// of the response.
+	r.c.reusable.Store(false)
 
 	headers, err = textproto.NewReader(bufio.NewReader(
 		io.MultiReader(r.c.conn.DotReader(), bytes.NewReader([]byte{'\r', '\n'})),
@@ -170,9 +250,13 @@ func (r *CmdResult) readCodeLineAndBody(expectCode int) (code int, message strin
 
 	code, message, err = r.c.conn.ReadCodeLine(expectCode)
 	if err != nil {
+		r.c.reusable.Store(isErrorStatus(err))
 		r.c.conn.EndResponse(r.id)
 		return code, message, nil, err
 	}
+
+	// The body's Close records whether it was read in full.
+	r.c.reusable.Store(false)
 
 	body = &bodyReadCloser{
 		Reader: r.c.conn.Reader,

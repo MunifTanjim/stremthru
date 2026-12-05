@@ -52,6 +52,9 @@ func (c *PoolConfig) setDefaults() {
 	if c.ReconnectDelay <= 0 {
 		c.ReconnectDelay = 1 * time.Minute
 	}
+	// Set here, before connections are made concurrently, so that Connect
+	// only reads them.
+	c.ConnectionConfig.setDefaults()
 }
 
 type PoolState string
@@ -117,6 +120,7 @@ func NewPool(config *PoolConfig) (*Pool, error) {
 
 	p := &Pool{
 		Log:     config.Log,
+		id:      config.Id(), // set before use, as Id is called concurrently
 		config:  config,
 		state:   PoolStateOnline,
 		closeCh: make(chan struct{}),
@@ -287,12 +291,26 @@ func (p *Pool) PurgeStaleIdles() {
 			p.Log.Trace("purging stale idle connection", "provider", p.Id())
 			res.Destroy()
 		} else {
-			res.Release()
+			// Keep the idle time, which decides whether Acquire checks
+			// the connection.
+			res.ReleaseUnused()
 		}
 	}
 }
 
+// maxIdleWithoutHealthCheck is how long a connection whose last response was
+// read in full may sit idle and still be handed out without a health check.
+const maxIdleWithoutHealthCheck = 30 * time.Second
+
 func (p *Pool) Acquire(ctx context.Context) (*PooledConnection, error) {
+	return p.acquire(ctx, false)
+}
+
+// acquire returns a connection. A connection released after a response read
+// in full, less than maxIdleWithoutHealthCheck ago, skips the health check
+// unless forceHealthCheck. The first command on such a connection runs again
+// on another one when the server dropped it meanwhile.
+func (p *Pool) acquire(ctx context.Context, forceHealthCheck bool) (*PooledConnection, error) {
 	maxRetries := 3 + int(p.pool.Stat().IdleResources())
 
 	errs := []error{}
@@ -312,6 +330,7 @@ func (p *Pool) Acquire(ctx context.Context) (*PooledConnection, error) {
 				Connection: res.Value(),
 				resource:   res,
 				pool:       p,
+				ctx:        ctx,
 			}
 
 			if conn.isStale() {
@@ -320,10 +339,15 @@ func (p *Pool) Acquire(ctx context.Context) (*PooledConnection, error) {
 				continue
 			}
 
-			// Health check using DATE command - simple, read-only, and widely supported.
-			// Note: DATE is optional per RFC 3977 but supported by most usenet servers.
-			p.Log.Trace("Acquire - health check", "provider", p.Id())
-			_, err = conn.Date()
+			if !forceHealthCheck && conn.reusable.Load() && res.IdleDuration() < maxIdleWithoutHealthCheck {
+				p.Log.Trace("Acquire - health check skipped", "provider", p.Id())
+				conn.unchecked = true
+			} else {
+				// Health check using DATE command - simple, read-only, and widely supported.
+				// Note: DATE is optional per RFC 3977 but supported by most usenet servers.
+				p.Log.Trace("Acquire - health check", "provider", p.Id())
+				_, err = conn.Date()
+			}
 		}
 
 		if err == nil {
@@ -389,6 +413,13 @@ type PooledConnection struct {
 	resource *puddle.Resource[*Connection]
 	pool     *Pool
 	released atomic.Bool
+
+	// ctx is the context the connection was acquired with, to acquire a
+	// replacement with.
+	ctx context.Context
+	// unchecked is set while the connection has skipped the health check
+	// and no command has run on it yet.
+	unchecked bool
 }
 
 func (pc *PooledConnection) Release() {
@@ -411,6 +442,77 @@ func (pc *PooledConnection) Hijack() *Connection {
 	}
 	pc.resource.Hijack()
 	return pc.Connection
+}
+
+// Body is Connection.Body. On a connection that skipped the health check and
+// that the server dropped, it runs on a replacement from the same pool.
+func (pc *PooledConnection) Body(spec string) (*Article, error) {
+	for {
+		article, err := pc.Connection.Body(spec)
+		if !pc.replaceIfDropped(err) {
+			return article, err
+		}
+	}
+}
+
+// Group is Connection.Group. On a connection that skipped the health check
+// and that the server dropped, it runs on a replacement from the same pool.
+func (pc *PooledConnection) Group(name string) (*SelectedNewsGroup, error) {
+	for {
+		group, err := pc.Connection.Group(name)
+		if !pc.replaceIfDropped(err) {
+			return group, err
+		}
+	}
+}
+
+// Capabilities is Connection.Capabilities. On a connection that skipped the
+// health check and that the server dropped, it runs on a replacement from
+// the same pool.
+func (pc *PooledConnection) Capabilities() (*Capabilities, error) {
+	for {
+		caps, err := pc.Connection.Capabilities()
+		if !pc.replaceIfDropped(err) {
+			return caps, err
+		}
+	}
+}
+
+// replaceIfDropped is called after each command, and reports whether the
+// command is to run again. Only the first command on a connection that
+// skipped the health check runs again, when it failed in transport: the
+// connection is destroyed and replaced by a health-checked one from the same
+// pool, in the group it had selected. When no replacement can be had, the
+// command's error stands and pc is spent.
+func (pc *PooledConnection) replaceIfDropped(err error) bool {
+	if !pc.unchecked {
+		return false
+	}
+	pc.unchecked = false
+	if err == nil || !isTransportError(err) {
+		return false
+	}
+
+	pc.pool.Log.Trace("connection dropped while idle, replacing", "error", err, "provider", pc.pool.Id())
+
+	group := pc.currentGroup
+	pc.Destroy()
+
+	next, acquireErr := pc.pool.acquire(pc.ctx, true)
+	if acquireErr != nil {
+		return false
+	}
+	if group != "" && next.currentGroup != group {
+		if _, groupErr := next.Connection.Group(group); groupErr != nil {
+			next.Destroy()
+			return false
+		}
+	}
+
+	pc.Connection = next.Connection
+	pc.resource = next.resource
+	pc.released.Store(false)
+	return true
 }
 
 func (pc *PooledConnection) CurrentGroup() string {
