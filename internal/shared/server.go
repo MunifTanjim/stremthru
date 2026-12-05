@@ -42,12 +42,12 @@ func RootServerContext(next http.Handler) http.Handler {
 			}
 		}()
 
-		ctx.RequestId = r.Header.Get("Request-ID")
+		ctx.RequestId = r.Header.Get(server.HEADER_REQUEST_ID)
 		if ctx.RequestId == "" {
 			ctx.RequestId = xid.New().String()
-			r.Header.Set("Request-ID", ctx.RequestId)
+			r.Header.Set(server.HEADER_REQUEST_ID, ctx.RequestId)
 		}
-		w.Header().Set("Request-ID", ctx.RequestId)
+		w.Header().Set(server.HEADER_REQUEST_ID, ctx.RequestId)
 
 		ctx.Log = logger.New(r.Context(), "req.id", ctx.RequestId)
 
