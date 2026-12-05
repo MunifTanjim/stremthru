@@ -345,7 +345,8 @@ func GetHTTPClientWithProxy(proxyUrl *url.URL) *http.Client {
 }
 
 type IPResolver struct {
-	machineIP string
+	machineIP  string
+	machineIPM sync.Mutex
 
 	checkers           []string
 	proxyIpByHostname  map[string]string
@@ -442,6 +443,8 @@ func (ipr *IPResolver) GetIP(client *http.Client) (string, error) {
 }
 
 func (ipr *IPResolver) GetMachineIP() string {
+	ipr.machineIPM.Lock()
+	defer ipr.machineIPM.Unlock()
 	if ipr.machineIP == "" {
 		client := GetHTTPClient(TUNNEL_TYPE_NONE)
 		client.Timeout = 30 * time.Second
@@ -464,12 +467,14 @@ func (ipr *IPResolver) GetTunnelIP() (string, error) {
 	return ip, nil
 }
 
-func (ipr *IPResolver) resolveTunnelIPMap() error {
+// resolveTunnelIPMap returns the maps it holds under the lock, so the maps
+// always match the returned error.
+func (ipr *IPResolver) resolveTunnelIPMap() (byHostname, byProxyHost map[string]string, err error) {
 	ipr.m.Lock()
 	defer ipr.m.Unlock()
 
 	if !ipr.proxyIpMapStaleAt.Before(time.Now()) {
-		return nil
+		return ipr.proxyIpByHostname, ipr.proxyIpByProxyHost, nil
 	}
 
 	Tunnel.RLock()
@@ -510,17 +515,17 @@ func (ipr *IPResolver) resolveTunnelIPMap() error {
 	ipr.proxyIpByProxyHost = proxyIpByProxyHost
 	ipr.proxyIpMapStaleAt = time.Now().Add(30 * time.Minute)
 
-	return errors.Join(errs...)
+	return proxyIpByHostname, proxyIpByProxyHost, errors.Join(errs...)
 }
 
 func (ipr *IPResolver) GetTunnelIPByProxyHost() (map[string]string, error) {
-	err := ipr.resolveTunnelIPMap()
-	return ipr.proxyIpByProxyHost, err
+	_, byProxyHost, err := ipr.resolveTunnelIPMap()
+	return byProxyHost, err
 }
 
 func (ipr *IPResolver) GetTunnelIPByHostname() (map[string]string, error) {
-	err := ipr.resolveTunnelIPMap()
-	return ipr.proxyIpByHostname, err
+	byHostname, _, err := ipr.resolveTunnelIPMap()
+	return byHostname, err
 }
 
 var IP = func() *IPResolver {
