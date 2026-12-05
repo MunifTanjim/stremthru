@@ -113,7 +113,7 @@ type StreamTemplateForStores struct {
 func NewStreamTemplateForStores(t *StreamTemplate) StreamTemplateForStores {
 	st := StreamTemplateForStores{template: t}
 	if t.Description != nil && !templateMayReadStore(t.Description) {
-		st.nameOnly = &StreamTemplate{Blob: t.Blob, Name: t.Name}
+		st.nameOnly = &StreamTemplate{Blob: t.Blob, Name: t.Name, nameForResult: t.nameForResult}
 	}
 	return st
 }

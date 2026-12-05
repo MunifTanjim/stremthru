@@ -26,6 +26,11 @@ type StreamTemplate struct {
 	Blob        StreamTemplateBlob
 	Name        *template.Template
 	Description *template.Template
+
+	// nameForResult and descriptionForResult, when set, are Name and
+	// Description reading the fields promoted from *ptt.Result directly.
+	nameForResult        *template.Template
+	descriptionForResult *template.Template
 }
 
 func (t StreamTemplate) IsEmpty() bool {
@@ -61,6 +66,8 @@ func (blob StreamTemplateBlob) Parse() (*StreamTemplate, error) {
 		log.Error("failed to parse description template", "error", err)
 		return t, err
 	}
+	t.nameForResult = withDirectResultFields(t.Name)
+	t.descriptionForResult = withDirectResultFields(t.Description)
 	parsedTemplates.add(blob, *t)
 	return t, nil
 }
@@ -123,6 +130,7 @@ func (t StreamTemplate) Execute(stream *stremio.Stream, data *StreamExtractorRes
 		return stream, nil
 	}
 
+	t = t.forResult(data)
 	buf := templateBufferPool.Get().(*bytes.Buffer)
 	defer putTemplateBuffer(buf)
 
