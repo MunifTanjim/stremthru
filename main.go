@@ -24,6 +24,14 @@ import (
 	"github.com/MunifTanjim/stremthru/store"
 )
 
+// Only the request headers and the wait between requests are bounded: a
+// request body (NZB or torrent upload) and a response (video stream) may
+// take as long as they need.
+const (
+	serverReadHeaderTimeout = 30 * time.Second
+	serverIdleTimeout       = 120 * time.Second
+)
+
 func main() {
 	config.PrintConfig(&config.AppState{
 		StoreNames: util.SliceMapToString(store.StoreNames),
@@ -73,7 +81,12 @@ func main() {
 
 	handler := shared.RootServerContext(mux)
 
-	server := &http.Server{Addr: config.ListenAddr, Handler: handler}
+	server := &http.Server{
+		Addr:              config.ListenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: serverReadHeaderTimeout,
+		IdleTimeout:       serverIdleTimeout,
+	}
 
 	if config.IsPublicInstance {
 		server.SetKeepAlivesEnabled(false)
