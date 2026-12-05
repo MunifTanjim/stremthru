@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/MunifTanjim/stremthru/core"
+	"github.com/MunifTanjim/stremthru/internal/config"
 	"github.com/MunifTanjim/stremthru/internal/server"
 )
 
@@ -20,6 +21,14 @@ func (cv *AdminCookieValue) User() string {
 
 func (cv *AdminCookieValue) Pass() string {
 	return cv.Get("pass")
+}
+
+func (cv *AdminCookieValue) IsAuthed() bool {
+	if cv.IsExpired {
+		return false
+	}
+	user, pass := cv.User(), cv.Pass()
+	return pass != "" && config.Auth.GetPassword(user) == pass && config.Auth.IsAdmin(user)
 }
 
 const ADMIN_COOKIE_NAME = "stremio.auth.stremthru.admin"

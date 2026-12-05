@@ -76,7 +76,7 @@ func getTemplateData(cookie *CookieValue, w http.ResponseWriter, r *http.Request
 	}
 
 	if cookie, err := stremio_shared.GetAdminCookieValue(w, r); err == nil && !cookie.IsExpired {
-		td.HasAuthAdmin = config.Auth.GetPassword(cookie.User()) == cookie.Pass()
+		td.HasAuthAdmin = cookie.IsAuthed()
 	}
 
 	if cookie != nil && !cookie.IsExpired {
