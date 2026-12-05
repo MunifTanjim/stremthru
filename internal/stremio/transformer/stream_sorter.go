@@ -148,9 +148,35 @@ func parseSortConfig(config string) []StreamSorterConfig {
 	return sortConfigs
 }
 
+// streamSorter sorts items by rank keys computed once per item: keys holds
+// len(config) ranks per item, and sortable mirrors IsSortable. Swap keeps
+// items, keys and sortable aligned.
 type streamSorter[T StreamSortable] struct {
-	items  []T
-	config []StreamSorterConfig
+	items    []T
+	sortable []bool
+	keys     []int64
+	config   []StreamSorterConfig
+}
+
+func newStreamSorter[T StreamSortable](items []T, config []StreamSorterConfig) streamSorter[T] {
+	n := len(config)
+	ss := streamSorter[T]{
+		items:    items,
+		sortable: make([]bool, len(items)),
+		keys:     make([]int64, len(items)*n),
+		config:   config,
+	}
+	for i := range items {
+		if !items[i].IsSortable() {
+			continue
+		}
+		ss.sortable[i] = true
+		keys := ss.keys[i*n : (i+1)*n]
+		for c := range config {
+			keys[c] = getFieldRank(items[i], config[c].Field)
+		}
+	}
+	return ss
 }
 
 func (ss streamSorter[StreamSortable]) Len() int {
@@ -158,19 +184,25 @@ func (ss streamSorter[StreamSortable]) Len() int {
 }
 func (ss streamSorter[StreamSortable]) Swap(i, j int) {
 	ss.items[i], ss.items[j] = ss.items[j], ss.items[i]
+	ss.sortable[i], ss.sortable[j] = ss.sortable[j], ss.sortable[i]
+	n := len(ss.config)
+	ki, kj := ss.keys[i*n:(i+1)*n], ss.keys[j*n:(j+1)*n]
+	for c := range n {
+		ki[c], kj[c] = kj[c], ki[c]
+	}
 }
 
 func (ss streamSorter[StreamSortable]) Less(a, b int) bool {
-	aData, bData := ss.items[a], ss.items[b]
-	if !bData.IsSortable() {
+	if !ss.sortable[b] {
 		return true
-	} else if !aData.IsSortable() {
+	} else if !ss.sortable[a] {
 		return false
 	}
 
-	for _, config := range ss.config {
-		va := getFieldRank(aData, config.Field)
-		vb := getFieldRank(bData, config.Field)
+	n := len(ss.config)
+	ka, kb := ss.keys[a*n:(a+1)*n], ss.keys[b*n:(b+1)*n]
+	for c, config := range ss.config {
+		va, vb := ka[c], kb[c]
 
 		if va == vb {
 			continue
@@ -196,6 +228,8 @@ func SortStreams[T StreamSortable](items []T, config string) {
 	if len(sortConfigs) == 0 {
 		return
 	}
-	sorter := streamSorter[T]{items: items, config: sortConfigs}
-	sort.Stable(sorter)
+	if len(items) < 2 {
+		return
+	}
+	sort.Stable(newStreamSorter(items, sortConfigs))
 }
