@@ -44,6 +44,14 @@ pool size (8 connections ≈ 512 MB). The pool defaults to 8; bump `max_conns` i
 you need more read concurrency and can spare ~64 MB per extra connection.
 :::
 
+Idle SQLite connections stay open, up to `max_conns`, so a burst of queries
+reuses warm connections instead of opening new ones. A connection that stays
+idle for 5 minutes is closed and its page cache is freed, so memory grows with
+the busiest recent burst and shrinks again when the server is quiet.
+
+If `min_conns` is set, up to `min_conns` idle connections stay open for good,
+and any other connection is closed as soon as it goes idle.
+
 #### PostgreSQL
 
 To use PostgreSQL, set the database URI:
