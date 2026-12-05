@@ -107,7 +107,13 @@ func FuzzyTokenSetRatio(query, input string, normalizer *StringNormalizer) int {
 	if normalizer == nil {
 		normalizer = NewStringNormalizer()
 	}
-	return fuzzy.TokenSetRatio(normalizer.Normalize(query), normalizer.Normalize(input))
+	return FuzzyTokenSetRatioNormalized(normalizer.Normalize(query), normalizer.Normalize(input))
+}
+
+// FuzzyTokenSetRatioNormalized is FuzzyTokenSetRatio for inputs that are
+// already normalized with StringNormalizer.Normalize.
+func FuzzyTokenSetRatioNormalized(normalizedQuery, normalizedInput string) int {
+	return fuzzy.TokenSetRatio(normalizedQuery, normalizedInput)
 }
 
 func MinFuzzyTokenSetRatio(ratio int, query, input string, normalizer *StringNormalizer) bool {
@@ -121,7 +127,13 @@ func LevenshteinDistance(a, b string, normalizer *StringNormalizer) int {
 	if normalizer == nil {
 		normalizer = NewStringNormalizer()
 	}
-	return levenshtein.ComputeDistance(normalizer.Normalize(a), normalizer.Normalize(b))
+	return LevenshteinDistanceNormalized(normalizer.Normalize(a), normalizer.Normalize(b))
+}
+
+// LevenshteinDistanceNormalized is LevenshteinDistance for inputs that are
+// already normalized with StringNormalizer.Normalize.
+func LevenshteinDistanceNormalized(normalizedA, normalizedB string) int {
+	return levenshtein.ComputeDistance(normalizedA, normalizedB)
 }
 
 func MaxLevenshteinDistance(distance int, a, b string, normalizer *StringNormalizer) bool {

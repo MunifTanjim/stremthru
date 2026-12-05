@@ -57,9 +57,15 @@ func (s WrappedStream) GetHDR() string {
 	return strings.Join(s.R.HDR, "|")
 }
 
-func matchesTitle(titles []string, parsedTitle string, normalizer *util.StringNormalizer) bool {
-	for _, title := range titles {
-		if util.MaxLevenshteinDistance(5, parsedTitle, title, normalizer) {
+// matchesTitle reports whether parsedTitle is close to any of the query
+// titles, given already normalized with normalizer.
+func matchesTitle(normalizedTitles []string, parsedTitle string, normalizer *util.StringNormalizer) bool {
+	if len(normalizedTitles) == 0 {
+		return false
+	}
+	normalizedParsedTitle := normalizer.Normalize(parsedTitle)
+	for _, title := range normalizedTitles {
+		if util.LevenshteinDistanceNormalized(normalizedParsedTitle, title) < 5 {
 			return true
 		}
 	}
@@ -122,6 +128,10 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 	}
 
 	strn := util.NewStringNormalizer()
+	normalizedTitles := make([]string, len(queryMeta.Titles))
+	for i, title := range queryMeta.Titles {
+		normalizedTitles[i] = strn.Normalize(title)
+	}
 	wrappedStreams := []WrappedStream{}
 
 	processItems := func(indexer *Indexer, items []newznab_client.Newz, is_exact bool) {
@@ -138,7 +148,7 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 			}
 
 			if !is_exact {
-				if !matchesTitle(queryMeta.Titles, pttr.Title, strn) {
+				if !matchesTitle(normalizedTitles, pttr.Title, strn) {
 					continue
 				}
 				if nsid.IsSeries() {

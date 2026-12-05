@@ -185,10 +185,11 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				items := getCatalogItems(ctx.Store, ctx.StoreAuthToken, ctx.ClientIP, idr, log)
 				if meta.Name != "" {
 					normalizer := util.NewStringNormalizer()
+					normalizedName := normalizer.Normalize(meta.Name)
 					filteredItems := []CachedCatalogItem{}
 					for i := range items {
 						item := &items[i]
-						if util.FuzzyTokenSetRatio(meta.Name, item.Name, normalizer) > 90 {
+						if util.FuzzyTokenSetRatioNormalized(normalizedName, normalizer.Normalize(item.Name)) > 90 {
 							filteredItems = append(filteredItems, *item)
 						}
 					}
@@ -299,15 +300,18 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				addedItemIdx := map[int]struct{}{}
 				filteredItems := []CachedCatalogItem{}
 				normalizer := util.NewStringNormalizer()
+				normalizedItemNames := make([]string, len(items))
+				for i := range items {
+					normalizedItemNames[i] = normalizer.Normalize(items[i].Name)
+				}
 				for i := range titles {
-					title := &titles[i]
+					normalizedTitle := normalizer.Normalize(titles[i].Value)
 					for i := range items {
 						if _, added := addedItemIdx[i]; added {
 							continue
 						}
-						item := &items[i]
-						if util.FuzzyTokenSetRatio(title.Value, item.Name, normalizer) > 90 {
-							filteredItems = append(filteredItems, *item)
+						if util.FuzzyTokenSetRatioNormalized(normalizedTitle, normalizedItemNames[i]) > 90 {
+							filteredItems = append(filteredItems, items[i])
 							addedItemIdx[i] = struct{}{}
 						}
 					}

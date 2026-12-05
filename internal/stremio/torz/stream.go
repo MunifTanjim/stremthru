@@ -68,9 +68,15 @@ type indexerSearchQueryMeta struct {
 	season, ep int
 }
 
-func (m *indexerSearchQueryMeta) MatchesTitle(parsedTitle string, normalizer *util.StringNormalizer) bool {
-	for _, title := range m.titles {
-		if util.MaxLevenshteinDistance(5, parsedTitle, title, normalizer) {
+// matchesTitle reports whether parsedTitle is close to any of the query
+// titles, given already normalized with normalizer.
+func matchesTitle(normalizedTitles []string, parsedTitle string, normalizer *util.StringNormalizer) bool {
+	if len(normalizedTitles) == 0 {
+		return false
+	}
+	normalizedParsedTitle := normalizer.Normalize(parsedTitle)
+	for _, title := range normalizedTitles {
+		if util.LevenshteinDistanceNormalized(normalizedParsedTitle, title) < 5 {
 			return true
 		}
 	}
@@ -314,6 +320,10 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 	}
 
 	strn := util.NewStringNormalizer()
+	normalizedTitles := make([]string, len(queryMeta.titles))
+	for i, title := range queryMeta.titles {
+		normalizedTitles[i] = strn.Normalize(title)
+	}
 	tInfosToUpsert := []torrent_info.TorrentItem{}
 	wrappedStreams := []WrappedStream{}
 	for i, items := range results {
@@ -329,7 +339,7 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 				if err != nil {
 					continue
 				}
-				if !queryMeta.MatchesTitle(pttr.Title, strn) {
+				if !matchesTitle(normalizedTitles, pttr.Title, strn) {
 					continue
 				}
 				if nsid.IsSeries() {
