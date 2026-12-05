@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MunifTanjim/go-ptt"
 	"github.com/MunifTanjim/stremthru/core"
 	"github.com/MunifTanjim/stremthru/internal/anidb"
 	"github.com/MunifTanjim/stremthru/internal/buddy"
@@ -334,11 +335,13 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 				continue
 			}
 
+			var titlePttr *ptt.Result
 			if !is_exact {
 				pttr, err := util.ParseTorrentTitle(item.Title)
 				if err != nil {
 					continue
 				}
+				titlePttr = pttr
 				if !matchesTitle(normalizedTitles, pttr.Title, strn) {
 					continue
 				}
@@ -462,9 +465,13 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 			}
 			tInfosToUpsert = append(tInfosToUpsert, tInfo)
 
-			pttr, err := util.ParseTorrentTitle(tInfo.TorrentTitle)
-			if err != nil {
-				return nil, nil, err
+			pttr := titlePttr
+			if pttr == nil {
+				var err error
+				pttr, err = util.ParseTorrentTitle(tInfo.TorrentTitle)
+				if err != nil {
+					return nil, nil, err
+				}
 			}
 
 			data := &stremio_transformer.StreamExtractorResult{
