@@ -8,9 +8,21 @@ import (
 )
 
 func TestDetectBitDepth(t *testing.T) {
-	assert.Equal(t, 10, detectBitDepth(&ffprobe.Stream{PixFmt: "yuv420p10le"}))
-	assert.Equal(t, 12, detectBitDepth(&ffprobe.Stream{PixFmt: "yuv444p12be"}))
-	assert.Equal(t, 0, detectBitDepth(&ffprobe.Stream{PixFmt: "yuv420p"}))
+	assert.Equal(t, 10, DetectBitDepth("yuv420p10le"))
+	assert.Equal(t, 12, DetectBitDepth("yuv444p12be"))
+	assert.Equal(t, 10, DetectBitDepth("p010le"))
+	assert.Equal(t, 8, DetectBitDepth("yuv420p"))
+	assert.Equal(t, 8, DetectBitDepth("yuvj420p"))
+	assert.Equal(t, 0, DetectBitDepth("gray10le"))
+	assert.Equal(t, 0, DetectBitDepth("rgb48le"))
+	assert.Equal(t, 0, DetectBitDepth(""))
+}
+
+func TestDetectVideoBitDepth(t *testing.T) {
+	assert.Equal(t, 10, detectVideoBitDepth(&ffprobe.Stream{BitsPerRawSample: "10", PixFmt: "yuv420p"}))
+	assert.Equal(t, 10, detectVideoBitDepth(&ffprobe.Stream{BitsPerRawSample: "", PixFmt: "yuv420p10le"}))
+	assert.Equal(t, 8, detectVideoBitDepth(&ffprobe.Stream{BitsPerRawSample: "0", PixFmt: "yuv420p"}))
+	assert.Equal(t, 0, detectVideoBitDepth(&ffprobe.Stream{}))
 }
 
 func TestDetectAudioBitRate(t *testing.T) {

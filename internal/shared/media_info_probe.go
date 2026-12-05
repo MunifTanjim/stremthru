@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +30,19 @@ func rdProbeMediaInfo(apiKey, linkId string) (*media_info.MediaInfo, error) {
 	return rdFormatMediaInfo(&res.Data), nil
 }
 
+// RD stream ids are "<input>:<index>", e.g. "0:1"
+func rdStreamIndex(stream string) *int {
+	_, idx, ok := strings.Cut(stream, ":")
+	if !ok {
+		return nil
+	}
+	i, err := strconv.Atoi(idx)
+	if err != nil {
+		return nil
+	}
+	return &i
+}
+
 func rdFormatMediaInfo(data *realdebrid.GetMediaInfoData) *media_info.MediaInfo {
 	mi := &media_info.MediaInfo{
 		Source: string(store.StoreCodeRealDebrid),
@@ -36,9 +50,11 @@ func rdFormatMediaInfo(data *realdebrid.GetMediaInfoData) *media_info.MediaInfo 
 
 	for _, v := range data.GetVideos() {
 		mi.Video = &media_info.MediaInfoVideo{
-			Codec:  v.Codec,
-			Width:  v.Width,
-			Height: v.Height,
+			BitDepth: media_info.DetectBitDepth(v.Colorspace),
+			Codec:    v.Codec,
+			Height:   v.Height,
+			Index:    rdStreamIndex(v.Stream),
+			Width:    v.Width,
 		}
 		break
 	}
@@ -46,6 +62,7 @@ func rdFormatMediaInfo(data *realdebrid.GetMediaInfoData) *media_info.MediaInfo 
 	for _, a := range data.GetAudios() {
 		aud := media_info.MediaInfoAudio{
 			Codec:      a.Codec,
+			Index:      rdStreamIndex(a.Stream),
 			Language:   a.LangISO,
 			SampleRate: a.Sampling,
 		}
@@ -65,6 +82,7 @@ func rdFormatMediaInfo(data *realdebrid.GetMediaInfoData) *media_info.MediaInfo 
 	for _, s := range data.GetSubtitles() {
 		mi.Subtitle = append(mi.Subtitle, media_info.MediaInfoSubtitle{
 			Codec:    strings.ToLower(s.Type),
+			Index:    rdStreamIndex(s.Stream),
 			Language: s.LangIso,
 		})
 	}
