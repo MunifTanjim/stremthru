@@ -163,11 +163,6 @@ func handleStoreMagnetsCheck(w http.ResponseWriter, r *http.Request) {
 
 	ctx := storecontext.Get(r)
 	data, err := checkMagnet(r, ctx, magnets, sid, queryParams.Get("local_only") != "")
-	if err == nil && data != nil {
-		for _, item := range data.Items {
-			item.Hash = strings.ToLower(item.Hash)
-		}
-	}
 	SendResponse(w, r, 200, data, err)
 }
 
@@ -211,11 +206,6 @@ func handleStoreMagnetsList(w http.ResponseWriter, r *http.Request) {
 
 	ctx := storecontext.Get(r)
 	data, err := listMagnets(ctx, r)
-	if err == nil && data != nil {
-		for _, item := range data.Items {
-			item.Hash = strings.ToLower(item.Hash)
-		}
-	}
 	SendResponse(w, r, 200, data, err)
 }
 
