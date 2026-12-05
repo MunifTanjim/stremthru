@@ -150,12 +150,46 @@ func (mi *MediaInfo) ShouldOverwrite(existing *MediaInfo) bool {
 
 var pixFmtBitDepthRegex = regexp.MustCompile(`p(\d+)(?:le|be)$`)
 
-// 0 for 8-bit: only higher depths are named in the pixel format, e.g. yuv420p10le
-func detectBitDepth(stream *ffprobe.Stream) int {
-	if m := pixFmtBitDepthRegex.FindStringSubmatch(stream.PixFmt); m != nil {
+// 8-bit pixel formats carry no depth suffix. Others without a suffix match
+// (e.g. gray10le, rgb48le) are not assumed to be 8-bit.
+var pixFmt8Bit = map[string]struct{}{
+	"gray":     {},
+	"nv12":     {},
+	"nv16":     {},
+	"nv21":     {},
+	"yuv410p":  {},
+	"yuv411p":  {},
+	"yuv420p":  {},
+	"yuv422p":  {},
+	"yuv440p":  {},
+	"yuv444p":  {},
+	"yuva420p": {},
+	"yuva422p": {},
+	"yuva444p": {},
+	"yuvj411p": {},
+	"yuvj420p": {},
+	"yuvj422p": {},
+	"yuvj440p": {},
+	"yuvj444p": {},
+}
+
+// Returns 0 if the depth is unknown.
+func DetectBitDepth(pixFmt string) int {
+	if m := pixFmtBitDepthRegex.FindStringSubmatch(pixFmt); m != nil {
 		return util.SafeParseInt(m[1], 0)
 	}
+	if _, ok := pixFmt8Bit[pixFmt]; ok {
+		return 8
+	}
 	return 0
+}
+
+// bits_per_raw_sample comes from the codec bitstream, but not every decoder sets it.
+func detectVideoBitDepth(stream *ffprobe.Stream) int {
+	if depth := util.SafeParseInt(stream.BitsPerRawSample, 0); depth > 0 {
+		return depth
+	}
+	return DetectBitDepth(stream.PixFmt)
 }
 
 // mkvmerge's BPS statistics tag is preferred: for VBR/lossless streams in
@@ -226,7 +260,7 @@ func Probe(ctx context.Context, url string) (*MediaInfo, error) {
 			continue
 		}
 		video := &MediaInfoVideo{
-			BitDepth: detectBitDepth(&stream),
+			BitDepth: detectVideoBitDepth(&stream),
 			Codec:    stream.CodecName,
 			HDR:      detectHDR(&stream),
 			Height:   stream.Height,
