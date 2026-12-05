@@ -3,7 +3,7 @@ package server
 const (
 	HEADER_AUTHORIZATION                 = "Authorization"
 	HEADER_PROXY_AUTHORIZATION           = "Proxy-Authorization"
-	HEADER_REQUEST_ID                    = "Request-ID"
+	HEADER_REQUEST_ID                    = "Request-Id"
 	HEADER_STREMTHRU_AUTHENTICATE        = "X-StremThru-Authenticate"
 	HEADER_STREMTHRU_AUTHORIZATION       = "X-StremThru-Authorization"
 	HEADER_STREMTHRU_INSTANCE_ID         = "X-StremThru-Instance-ID"

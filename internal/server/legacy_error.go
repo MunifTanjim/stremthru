@@ -126,7 +126,7 @@ func (e *LegacyError) InjectReq(r *http.Request) {
 	if r == nil {
 		return
 	}
-	e.RequestId = r.Header.Get("Request-ID")
+	e.RequestId = r.Header.Get(HEADER_REQUEST_ID)
 	e.Method = r.Method
 	e.Path = r.URL.Path
 	if storeName := r.Header.Get("X-StremThru-Store-Name"); storeName != "" {
