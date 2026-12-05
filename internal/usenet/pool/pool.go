@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -324,6 +325,13 @@ func newProviderExcluder(capacity int) *providerExcluder {
 		failed:   map[string]int{},
 		tried:    map[string]struct{}{},
 	}
+}
+
+// logEnabled reports whether records at level are logged, so that a caller
+// can skip building the arguments of a record that would be dropped. Every
+// logger.Logger writes through the default slog handler.
+func logEnabled(level logger.Level) bool {
+	return slog.Default().Enabled(context.Background(), level)
 }
 
 func (p *Pool) fetchSegment(ctx context.Context, segment *nzb.Segment, groups []string) (*SegmentData, error) {
