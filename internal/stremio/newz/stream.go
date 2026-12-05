@@ -24,7 +24,7 @@ import (
 	"github.com/MunifTanjim/stremthru/stremio"
 )
 
-var streamTemplate = stremio_transformer.StreamTemplateDefault
+var streamTemplateForStores = stremio_transformer.NewStreamTemplateForStores(stremio_transformer.StreamTemplateDefault)
 
 type WrappedStream struct {
 	*stremio.Stream
@@ -336,6 +336,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	uncachedStreams := []stremio.Stream{}
 
 	for _, wStream := range wrappedStreams {
+		var descriptionMemo stremio_transformer.StreamTemplateDescriptionMemo
 		hash := wStream.R.Hash
 
 		nzbUrl := util.Base64Encode(wStream.nzbURL)
@@ -345,7 +346,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 			wStream.R.Store.IsCached = false
 			wStream.R.Store.IsProxied = false
 			wasPreviouslySelected := nzb_info.IsNZBFileCached(wStream.R.Hash)
-			stream, err := streamTemplate.Execute(wStream.Stream, wStream.R)
+			stream, err := streamTemplateForStores.Execute(wStream.Stream, wStream.R, &descriptionMemo)
 			if err != nil {
 				SendError(w, r, err)
 				return
@@ -378,7 +379,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				wStream.R.Store.Name = string(storeName)
 				wStream.R.Store.IsCached = true
 				wStream.R.Store.IsProxied = ctx.IsProxyAuthorized && config.StoreContentProxy.IsEnabled(string(storeName))
-				stream, err := streamTemplate.Execute(wStream.Stream, wStream.R)
+				stream, err := streamTemplateForStores.Execute(wStream.Stream, wStream.R, &descriptionMemo)
 				if err != nil {
 					SendError(w, r, err)
 					return
@@ -417,7 +418,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 					wStream.R.Store.Code = strings.ToUpper(string(storeCode))
 					wStream.R.Store.Name = string(storeName)
 					wStream.R.Store.IsProxied = ctx.IsProxyAuthorized && config.StoreContentProxy.IsEnabled(string(storeName))
-					stream, err := streamTemplate.Execute(&origStream, wStream.R)
+					stream, err := streamTemplateForStores.Execute(&origStream, wStream.R, &descriptionMemo)
 					if err != nil {
 						SendError(w, r, err)
 						return
