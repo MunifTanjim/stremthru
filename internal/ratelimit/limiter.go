@@ -77,6 +77,6 @@ func NewLimiterById(id string) (*Limiter, error) {
 		return nil, err
 	}
 
-	cachedLimiterById.Store(id, limiter)
-	return limiter, nil
+	actual, _ := cachedLimiterById.LoadOrStore(id, limiter)
+	return actual.(*Limiter), nil
 }

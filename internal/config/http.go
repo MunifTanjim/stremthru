@@ -342,7 +342,8 @@ func GetHTTPClientWithProxy(proxyUrl *url.URL) *http.Client {
 }
 
 type IPResolver struct {
-	machineIP string
+	machineIP  string
+	machineIPM sync.Mutex
 
 	checkers           []string
 	proxyIpByHostname  map[string]string
@@ -429,6 +430,8 @@ func (ipr *IPResolver) GetIP(client *http.Client) (string, error) {
 }
 
 func (ipr *IPResolver) GetMachineIP() string {
+	ipr.machineIPM.Lock()
+	defer ipr.machineIPM.Unlock()
 	if ipr.machineIP == "" {
 		client := GetHTTPClient(TUNNEL_TYPE_NONE)
 		client.Timeout = 30 * time.Second
@@ -502,11 +505,15 @@ func (ipr *IPResolver) resolveTunnelIPMap() error {
 
 func (ipr *IPResolver) GetTunnelIPByProxyHost() (map[string]string, error) {
 	err := ipr.resolveTunnelIPMap()
+	ipr.m.Lock()
+	defer ipr.m.Unlock()
 	return ipr.proxyIpByProxyHost, err
 }
 
 func (ipr *IPResolver) GetTunnelIPByHostname() (map[string]string, error) {
 	err := ipr.resolveTunnelIPMap()
+	ipr.m.Lock()
+	defer ipr.m.Unlock()
 	return ipr.proxyIpByHostname, err
 }
 

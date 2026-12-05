@@ -61,11 +61,13 @@ func (st StreamTransformer) Do(stream *stremio.Stream, sType string, tryReconfig
 			data.Store.Name = ""
 			data.Store.IsCached = false
 			if data.File.Name != "" {
+				// hints are shared with the upstream response, never modify them in place
 				if s.BehaviorHints == nil {
-					s.BehaviorHints = &stremio.StreamBehaviorHints{}
-				}
-				if s.BehaviorHints.Filename == "" {
-					s.BehaviorHints.Filename = data.File.Name
+					s.BehaviorHints = &stremio.StreamBehaviorHints{Filename: data.File.Name}
+				} else if s.BehaviorHints.Filename == "" {
+					hints := *s.BehaviorHints
+					hints.Filename = data.File.Name
+					s.BehaviorHints = &hints
 				}
 			}
 		}
