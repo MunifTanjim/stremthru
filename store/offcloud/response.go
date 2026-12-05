@@ -3,10 +3,10 @@ package offcloud
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/MunifTanjim/stremthru/core"
+	"github.com/MunifTanjim/stremthru/internal/request"
 )
 
 type ResponseContainer struct {
@@ -49,7 +49,7 @@ func processResponseBody(res *http.Response, err error, v ResponseEnvelop) error
 		return err
 	}
 
-	body, err := io.ReadAll(res.Body)
+	body, err := request.ReadResponseBody(res)
 	defer res.Body.Close()
 
 	if err != nil {
