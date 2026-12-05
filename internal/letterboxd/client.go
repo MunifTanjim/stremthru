@@ -45,9 +45,6 @@ type APIClient struct {
 func NewAPIClient(conf *APIClientConfig) *APIClient {
 	if conf.HTTPClient == nil {
 		conf.HTTPClient = config.GetHTTPClient(config.TUNNEL_TYPE_AUTO)
-		transport := config.DefaultHTTPTransport.Clone()
-		transport.DisableKeepAlives = false
-		conf.HTTPClient.Transport = transport
 	}
 
 	c := &APIClient{}
