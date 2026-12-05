@@ -331,11 +331,18 @@ func (p *Pool) Acquire(ctx context.Context) (*PooledConnection, error) {
 			if conn != nil {
 				conn.Destroy()
 			}
+			// The caller's context ended; this is not a provider failure, even
+			// if err looks like one (DeadlineExceeded implements net.Error).
+			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+				return nil, ctxErr
+			}
 			if isConnectionError(err) {
 				p.Log.Trace("Acquire - connection error, retrying", "error", err, "attempt", attempt+1)
 				errs = append(errs, err)
 				continue
 			}
+			// The pool is closing: puddle cancels in-flight dials on Close,
+			// independent of the caller's context.
 			if errors.Is(err, context.Canceled) {
 				return nil, err
 			}
