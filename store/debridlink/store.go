@@ -234,6 +234,7 @@ func (c *StoreClient) GetMagnet(params *store.GetMagnetParams) (*store.GetMagnet
 // one page at a time. Debrid-Link reports only the page count, so totalItems
 // is exact once the last page has been read; before that it is the upper bound.
 func listPaginated[T any](offset, limit int, fetchPage func(page, perPage int) (items []T, totalPages int, err error)) (items []T, totalItems int, err error) {
+	offset, limit = max(offset, 0), max(limit, 0)
 	perPage := LIST_SEEDBOX_TORRENTS_PER_PAGE_MAX
 	page := offset / perPage
 	offsetInPage := offset % perPage
