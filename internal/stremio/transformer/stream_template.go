@@ -37,7 +37,25 @@ func (t StreamTemplate) IsRaw() bool {
 	return t.Blob.Equal(StreamTemplateRaw.Blob)
 }
 
+// parsedTemplates holds successfully parsed templates. The parsed
+// *template.Template values are shared and only ever executed.
+var parsedTemplates = newParseCache[StreamTemplateBlob, StreamTemplate](256)
+
 func (blob StreamTemplateBlob) Parse() (*StreamTemplate, error) {
+	if t, ok := parsedTemplates.get(blob); ok {
+		return &t, nil
+	}
+	t, err := blob.parse()
+	if err != nil {
+		return t, err
+	}
+	if !blob.IsEmpty() {
+		parsedTemplates.add(blob, *t)
+	}
+	return t, nil
+}
+
+func (blob StreamTemplateBlob) parse() (*StreamTemplate, error) {
 	t := &StreamTemplate{
 		Blob: blob,
 	}

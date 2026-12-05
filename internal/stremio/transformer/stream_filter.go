@@ -102,6 +102,10 @@ type StreamFilter struct {
 	program *vm.Program
 }
 
+// parsedFilters holds successfully compiled programs, which are safe for
+// concurrent use.
+var parsedFilters = newParseCache[StreamFilterBlob, *vm.Program](512)
+
 func (sfb StreamFilterBlob) Parse() (*StreamFilter, error) {
 	sf := &StreamFilter{
 		Blob: sfb,
@@ -111,7 +115,23 @@ func (sfb StreamFilterBlob) Parse() (*StreamFilter, error) {
 		return sf, nil
 	}
 
-	program, err := expr.Compile(
+	if program, ok := parsedFilters.get(sfb); ok {
+		sf.program = program
+		return sf, nil
+	}
+
+	program, err := sfb.compile()
+	if err != nil {
+		return sf, err
+	}
+
+	sf.program = program
+	parsedFilters.add(sfb, program)
+	return sf, nil
+}
+
+func (sfb StreamFilterBlob) compile() (*vm.Program, error) {
+	return expr.Compile(
 		string(sfb),
 		expr.Env(&StreamExtractorResult{}),
 		expr.AsBool(),
@@ -126,12 +146,6 @@ func (sfb StreamFilterBlob) Parse() (*StreamFilter, error) {
 		}, new(func(string) Size)),
 		expr.Patch(ValuePatcher{}),
 	)
-	if err != nil {
-		return sf, err
-	}
-
-	sf.program = program
-	return sf, nil
 }
 
 func (sf *StreamFilter) IsEmpty() bool {
