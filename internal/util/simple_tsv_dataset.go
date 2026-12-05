@@ -44,8 +44,14 @@ func NewSimpleTSVDataset[T any](conf *SimpleTSVDatasetConfig[T]) *SimpleTSVDatas
 	return &ds
 }
 
-func (ds *SimpleTSVDataset[T]) newReader(file *os.File) *bufio.Scanner {
-	r := bufio.NewScanner(file)
+// simpleTSVReader reads rows into one record slice, reused for every row.
+type simpleTSVReader struct {
+	*bufio.Scanner
+	record []string
+}
+
+func (ds *SimpleTSVDataset[T]) newReader(file *os.File) *simpleTSVReader {
+	r := &simpleTSVReader{Scanner: bufio.NewScanner(file)}
 	if ds.has_headers {
 		headers := ds.nextRow(r)
 		if !ds.is_valid_headers(headers) {
@@ -57,12 +63,27 @@ func (ds *SimpleTSVDataset[T]) newReader(file *os.File) *bufio.Scanner {
 	return r
 }
 
-func (ds *SimpleTSVDataset[T]) nextRow(r *bufio.Scanner) []string {
+// splitTSVLine appends the fields of line to record, like strings.Split(line, "\t").
+func splitTSVLine(record []string, line string) []string {
+	for {
+		i := strings.IndexByte(line, '\t')
+		if i < 0 {
+			return append(record, line)
+		}
+		record = append(record, line[:i])
+		line = line[i+1:]
+	}
+}
+
+// nextRow returns the next row. The slice is reused by the next call on the
+// same reader.
+func (ds *SimpleTSVDataset[T]) nextRow(r *simpleTSVReader) []string {
 	for {
 		if r.Scan() {
 			ds.current_line++
 			line := r.Text()
-			record := strings.Split(line, "\t")
+			r.record = splitTSVLine(r.record[:0], line)
+			record := r.record
 			if ds.column_count == 0 {
 				ds.column_count = len(record)
 			}
@@ -81,7 +102,7 @@ func (ds *SimpleTSVDataset[T]) nextRow(r *bufio.Scanner) []string {
 	}
 }
 
-func (ds SimpleTSVDataset[T]) allRows(r *bufio.Scanner) iter.Seq[[]string] {
+func (ds SimpleTSVDataset[T]) allRows(r *simpleTSVReader) iter.Seq[[]string] {
 	return func(yield func([]string) bool) {
 		for {
 			if row := ds.nextRow(r); row == nil || !yield(row) {
@@ -91,7 +112,7 @@ func (ds SimpleTSVDataset[T]) allRows(r *bufio.Scanner) iter.Seq[[]string] {
 	}
 }
 
-func (ds SimpleTSVDataset[T]) diffRows(oldR, newR *bufio.Scanner) iter.Seq[[]string] {
+func (ds SimpleTSVDataset[T]) diffRows(oldR, newR *simpleTSVReader) iter.Seq[[]string] {
 	return func(yield func([]string) bool) {
 		oldRec := ds.nextRow(oldR)
 		newRec := ds.nextRow(newR)
