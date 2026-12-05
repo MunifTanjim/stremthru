@@ -435,18 +435,24 @@ func (p *Pool) fetchSegment(ctx context.Context, segment *nzb.Segment, groups []
 			p.Log.Trace("fetch segment - got body", "segment_num", segment.Number, "message_id", messageId, "provider_id", conn.ProviderId())
 
 			decoder := NewYEncDecoder(article.Body)
-			defer decoder.Close()
-
 			data, err := decoder.ReadAll()
 			fetchDuration := time.Since(fetchStart)
 
-			conn.Release()
+			// End the response before the connection goes back to the pool,
+			// so that its next user does not wait for this segment to be
+			// stored.
+			decoder.Close()
 
 			if err != nil {
+				// The body may be left partly unread, which puts the
+				// connection out of step with the server.
+				conn.Destroy()
 				errs = append(errs, err)
 				p.Log.Warn("fetch segment - failed to decode", "error", err, "segment_num", segment.Number, "message_id", messageId)
 				break
 			}
+
+			conn.Release()
 
 			segmentData := data.ToSegmentData()
 			bodySize := segment.Bytes
