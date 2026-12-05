@@ -397,7 +397,7 @@ func (s *FileStream) createSegmentsStream(startPos int64, bufferSize int64, chec
 	skipBytes := startPos - start
 	if skipBytes > 0 {
 		fileLog.Trace("create segments stream - skipping bytes", "skip_bytes", skipBytes)
-		if _, err := io.CopyN(io.Discard, stream, skipBytes); err != nil {
+		if _, err := stream.discard(skipBytes); err != nil {
 			if err == io.EOF {
 				return stream, nil
 			}
