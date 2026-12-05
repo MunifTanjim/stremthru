@@ -85,7 +85,9 @@ type indexerSearchQuery struct {
 
 var torrentFetchPool = pond.NewPool(20)
 
-func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId string) ([]WrappedStream, []string, error) {
+// awaitTorrentInfo is called before the found torrents are looked up in the
+// torrent info store, so pending writes to it can complete first.
+func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId string, awaitTorrentInfo func()) ([]WrappedStream, []string, error) {
 	if len(ctx.Indexers) == 0 {
 		return []WrappedStream{}, []string{}, nil
 	}
@@ -303,6 +305,7 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 		}
 	}
 
+	awaitTorrentInfo()
 	tInfoByHash, err := torrent_info.GetByHashes(hashes)
 	if err != nil {
 		return nil, nil, err
@@ -702,6 +705,9 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 
 	eud := ud.GetEncoded()
 
+	// pullWg tracks the synchronous buddy pull: the hash listing and the
+	// torrent info lookups wait for it, the indexer searches do not.
+	var pullWg sync.WaitGroup
 	pulledHashes := []string{}
 	nsid, err := torrent_stream.NormalizeStreamId(id)
 	if err == nil {
@@ -709,8 +715,10 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		if torzLazyPull {
 			go buddy.PullTorrentsByStremId(cleanSId, "")
 		} else {
-			hashes := buddy.PullTorrentsByStremId(cleanSId, "")
-			pulledHashes = append(pulledHashes, hashes...)
+			pullWg.Go(func() {
+				hashes := buddy.PullTorrentsByStremId(cleanSId, "")
+				pulledHashes = append(pulledHashes, hashes...)
+			})
 		}
 
 		torznab_indexer_syncinfo.QueueJob(nsid.String())
@@ -722,6 +730,20 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		shared.ErrorBadRequest(r, "unsupported strem id: "+id).Send(w, r)
 		return
 	}
+
+	var wg sync.WaitGroup
+
+	var wrappedStreamsFromIndexers []WrappedStream
+	var hashesFromIndexers []string
+	var getStreamsFromIndexersError error
+	wg.Go(func() {
+		timeoutCtx, cancel := context.WithTimeout(r.Context(), config.Stremio.Torz.IndexerMaxTimeout)
+		defer cancel()
+		wrappedStreamsFromIndexers, hashesFromIndexers, getStreamsFromIndexersError = GetStreamsFromIndexers(timeoutCtx, ctx, contentType, id, pullWg.Wait)
+		log.Debug("fetched streams from indexers", "count", len(wrappedStreamsFromIndexers))
+	})
+
+	pullWg.Wait()
 
 	hashes, err := torrent_info.ListHashesByStremId(id)
 	if err != nil {
@@ -743,23 +765,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var wg sync.WaitGroup
-
-	var wrappedStreams []WrappedStream
-	var getStreamsError error
-	wg.Go(func() {
-		wrappedStreams, getStreamsError = GetStreamsForHashes(contentType, id, hashes, nsid)
-	})
-
-	var wrappedStreamsFromIndexers []WrappedStream
-	var hashesFromIndexers []string
-	var getStreamsFromIndexersError error
-	wg.Go(func() {
-		timeoutCtx, cancel := context.WithTimeout(r.Context(), config.Stremio.Torz.IndexerMaxTimeout)
-		defer cancel()
-		wrappedStreamsFromIndexers, hashesFromIndexers, getStreamsFromIndexersError = GetStreamsFromIndexers(timeoutCtx, ctx, contentType, id)
-		log.Debug("fetched streams from indexers", "count", len(wrappedStreamsFromIndexers))
-	})
+	wrappedStreams, getStreamsError := GetStreamsForHashes(contentType, id, hashes, nsid)
 
 	wg.Wait()
 
