@@ -57,11 +57,20 @@ type StreamExtractor struct {
 	items []StreamExtractorPattern
 }
 
+// parsedExtractors holds the compiled patterns of successfully parsed blobs.
+// The items slice is shared and never mutated after Parse.
+var parsedExtractors = newParseCache[StreamExtractorBlob, []StreamExtractorPattern](256)
+
 func (seb StreamExtractorBlob) Parse() (StreamExtractor, error) {
 	se := StreamExtractor{
 		Blob: seb,
 	}
 	if seb == "" {
+		return se, nil
+	}
+
+	if items, ok := parsedExtractors.get(seb); ok {
+		se.items = items
 		return se, nil
 	}
 
@@ -93,6 +102,7 @@ func (seb StreamExtractorBlob) Parse() (StreamExtractor, error) {
 		}
 	}
 
+	parsedExtractors.add(seb, se.items)
 	return se, nil
 }
 
