@@ -26,7 +26,7 @@ type resource Resource
 
 func (r *Resource) UnmarshalJSON(data []byte) error {
 	var name string
-	if err := json.Unmarshal(data, &name); err == nil {
+	if mayUnmarshalAsString(data) && json.Unmarshal(data, &name) == nil {
 		r.Name = ResourceName(name)
 		r.Types = []ContentType{}
 		r.IDPrefixes = []string{}
