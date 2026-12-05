@@ -185,16 +185,13 @@ func isConnectionError(err error) bool {
 	}
 
 	var nntpErr *Error
-	if ok := errors.As(err, &nntpErr); ok {
-		switch nntpErr.StatusCode {
-		case StatusServiceTemporarilyUnavailable, StatusServicePermanentlyUnavailable:
-			return true
-		default:
-			return false
-		}
-	}
+	return errors.As(err, &nntpErr) && isClosingStatus(nntpErr.StatusCode)
+}
 
-	return false
+// isClosingStatus reports whether a status code means the server is closing
+// the connection.
+func isClosingStatus(code int) bool {
+	return code == StatusServiceTemporarilyUnavailable || code == StatusServicePermanentlyUnavailable
 }
 
 var (
