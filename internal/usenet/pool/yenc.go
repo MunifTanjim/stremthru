@@ -2,6 +2,7 @@ package usenet_pool
 
 import (
 	"io"
+	"sync"
 
 	"github.com/MunifTanjim/stremthru/internal/logger"
 	"github.com/mnightingale/rapidyenc"
@@ -13,7 +14,18 @@ var (
 
 var yencLog = logger.Scoped("usenet/pool/yenc")
 
+// yencBufferSize is the least room given to a rapidyenc read. rapidyenc
+// reads raw bytes into the buffer it is given and decodes them in place, and
+// it fails when the buffer is shorter than the bytes it held back from the
+// previous read.
 const yencBufferSize = 32 * 1024
+
+var yencBufferPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, yencBufferSize)
+		return &buf
+	},
+}
 
 type YEncHeader struct{ rapidyenc.DecodedMeta }
 
@@ -59,21 +71,34 @@ func NewYEncDecoder(r io.Reader) *YEncDecoder {
 	return yd
 }
 
+// readHeader decodes the first chunk of the article into buf, which parses
+// the header lines, and returns the number of decoded bytes in buf.
+func (d *YEncDecoder) readHeader(buf []byte) (int, error) {
+	n, err := d.decoder.Read(buf)
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+
+	meta := d.decoder.Meta
+	d.header = &YEncHeader{meta}
+
+	if logEnabled(logger.LevelTrace) {
+		yencLog.Trace("yenc - header parsed", "filename", meta.FileName, "file_size", meta.FileSize, "part_number", meta.PartNumber, "begin", meta.Begin(), "end", meta.End())
+	}
+
+	return n, nil
+}
+
 func (d *YEncDecoder) Header() (*YEncHeader, error) {
 	if d.header != nil {
 		return d.header, nil
 	}
 
 	buf := make([]byte, yencBufferSize)
-	n, err := d.decoder.Read(buf)
-	if err != nil && err != io.EOF {
+	n, err := d.readHeader(buf)
+	if err != nil {
 		return nil, err
 	}
-
-	meta := d.decoder.Meta
-	d.header = &YEncHeader{meta}
-
-	yencLog.Trace("yenc - header parsed", "filename", meta.FileName, "file_size", meta.FileSize, "part_number", meta.PartNumber, "begin", meta.Begin(), "end", meta.End())
 
 	if n > 0 {
 		d.reader = &prependReader{
@@ -116,21 +141,51 @@ func (d *YEncDecodedData) ToSegmentData() SegmentData {
 	}
 }
 
+// ReadAll decodes the rest of the article. rapidyenc decodes in place, so
+// the body is decoded straight into the body buffer while at least
+// yencBufferSize bytes of it are free, and through a pooled buffer after.
 func (d *YEncDecoder) ReadAll() (*YEncDecodedData, error) {
-	yencLog.Trace("yenc - read all started")
-
-	header, err := d.Header()
-	if err != nil {
-		return nil, err
+	trace := logEnabled(logger.LevelTrace)
+	if trace {
+		yencLog.Trace("yenc - read all started")
 	}
 
-	body := make([]byte, 0, header.PartSize)
+	var scratch *[]byte
+	defer func() {
+		if scratch != nil {
+			yencBufferPool.Put(scratch)
+		}
+	}()
 
-	buf := make([]byte, yencBufferSize)
+	var first []byte
+	if d.header == nil {
+		scratch = yencBufferPool.Get().(*[]byte)
+		n, err := d.readHeader(*scratch)
+		if err != nil {
+			return nil, err
+		}
+		first = (*scratch)[:n]
+	} else if pr, ok := d.reader.(*prependReader); ok {
+		first = pr.prepended
+		pr.prepended = nil
+	}
+	header := d.header
+
+	body := make([]byte, 0, header.PartSize)
+	body = append(body, first...)
+
 	for {
-		n, err := d.Read(buf)
-		if n > 0 {
-			body = append(body, buf[:n]...)
+		var n int
+		var err error
+		if cap(body)-len(body) >= yencBufferSize {
+			n, err = d.decoder.Read(body[len(body):cap(body)])
+			body = body[:len(body)+n]
+		} else {
+			if scratch == nil {
+				scratch = yencBufferPool.Get().(*[]byte)
+			}
+			n, err = d.decoder.Read(*scratch)
+			body = append(body, (*scratch)[:n]...)
 		}
 		if err == io.EOF {
 			break
@@ -140,7 +195,9 @@ func (d *YEncDecoder) ReadAll() (*YEncDecodedData, error) {
 		}
 	}
 
-	yencLog.Trace("yenc - read all done", "decoded_size", len(body))
+	if trace {
+		yencLog.Trace("yenc - read all done", "decoded_size", len(body))
+	}
 
 	return &YEncDecodedData{
 		header: header,
