@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 
 	"github.com/MunifTanjim/stremthru/internal/config"
@@ -46,6 +47,11 @@ type FileStream struct {
 	fileSize         int64
 	avgSegmentSize   int64
 	segmentSizeRatio float64
+
+	// estimatedEnds holds, for each segment, the estimated file offset it
+	// ends at, see estimateSegmentIndex. Built on the first search.
+	estimatedEnds     []int64
+	estimatedEndsOnce sync.Once
 
 	pool       *Pool
 	bufferSize int64
@@ -427,20 +433,42 @@ func (s *FileStream) getSegmentByteRange(ctx context.Context, index int) (ByteRa
 	return byteRange, nil
 }
 
+// estimateSegmentIndex returns the first segment with a positive size whose
+// estimated decoded range ends past targetByte, or the last segment if none
+// does. A segment's decoded size is estimated from its encoded size.
 func (s *FileStream) estimateSegmentIndex(targetByte int64) int {
-	var offset int64
-	for i := range s.file.Segments {
-		segBytes := s.file.Segments[i].Bytes
-		if segBytes <= 0 {
-			continue
+	if targetByte < 0 {
+		for i := range s.file.Segments {
+			if s.file.Segments[i].Bytes > 0 {
+				return i
+			}
 		}
-		estimatedDecodedBytes := int64(float64(segBytes) * s.segmentSizeRatio)
-		if targetByte < offset+estimatedDecodedBytes {
-			return i
-		}
-		offset += estimatedDecodedBytes
+		return len(s.file.Segments) - 1
 	}
-	return len(s.file.Segments) - 1
+
+	// The estimated ends do not decrease, and the first one past a
+	// non-negative targetByte belongs to a segment that adds to them, so to
+	// one with a positive size.
+	ends := s.segmentEstimatedEnds()
+	if i, _ := slices.BinarySearch(ends, targetByte+1); i < len(ends) {
+		return i
+	}
+	return len(ends) - 1
+}
+
+func (s *FileStream) segmentEstimatedEnds() []int64 {
+	s.estimatedEndsOnce.Do(func() {
+		ends := make([]int64, len(s.file.Segments))
+		var offset int64
+		for i := range s.file.Segments {
+			if segBytes := s.file.Segments[i].Bytes; segBytes > 0 {
+				offset += int64(float64(segBytes) * s.segmentSizeRatio)
+			}
+			ends[i] = offset
+		}
+		s.estimatedEnds = ends
+	})
+	return s.estimatedEnds
 }
 
 type searchResult struct {
