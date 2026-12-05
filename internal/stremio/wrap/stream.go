@@ -129,6 +129,7 @@ func (ud UserData) fetchStream(ctx *Ctx, r *http.Request, rType, id string) (*st
 		wg.Go(func() {
 			up := &upstreams[i]
 			res, err := addon.FetchStream(&stremio_addon.FetchStreamParams{
+				Ctx:      stremio_addon.Ctx{Context: r.Context()},
 				BaseURL:  up.baseUrl,
 				Type:     rType,
 				Id:       id,
@@ -189,7 +190,7 @@ func (ud UserData) fetchStream(ctx *Ctx, r *http.Request, rType, id string) (*st
 		idx := i + chunkIdxOffset
 		hostname := upstreams[i].baseUrl.Hostname()
 		if errs[idx] != nil {
-			log.Error("failed to fetch streams", "error", errs[idx], "hostname", hostname)
+			log.Log(fetchErrorLevel(r, errs[idx]), "failed to fetch streams", "error", errs[idx], "hostname", hostname)
 		} else {
 			allStreams = append(allStreams, chunks[idx]...)
 		}
