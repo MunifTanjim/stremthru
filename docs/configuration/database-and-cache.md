@@ -21,10 +21,10 @@ URI for the database connection.
 
 **Supported query parameters:**
 
-| Parameter   | Description                   | Default      |
-| ----------- | ----------------------------- | ------------ |
-| `max_conns` | Maximum number of connections | `8` (SQLite) |
-| `min_conns` | Minimum number of connections | —            |
+| Parameter   | Description                                                        | Default      |
+| ----------- | ------------------------------------------------------------------ | ------------ |
+| `max_conns` | Maximum number of connections                                      | `8` (SQLite) |
+| `min_conns` | Minimum number of connections (PostgreSQL). For SQLite, see below. | —            |
 
 #### SQLite
 
@@ -43,6 +43,16 @@ Every SQLite connection gets its own 64 MB page cache, so memory scales with the
 pool size (8 connections ≈ 512 MB). The pool defaults to 8; bump `max_conns` if
 you need more read concurrency and can spare ~64 MB per extra connection.
 :::
+
+Idle SQLite connections stay open, up to `max_conns`, so a burst of queries
+reuses warm connections instead of opening new ones. A connection that stays
+idle for 5 minutes is closed and its page cache is freed, so memory grows with
+the busiest recent burst and shrinks again when the server is quiet.
+
+For SQLite, `min_conns` turns off the idle timeout: up to `min_conns` idle
+connections stay open for good, and any other connection is closed as soon as
+it goes idle. No connections are opened in advance. Leave `min_conns` unset for
+SQLite unless you need this.
 
 #### PostgreSQL
 
