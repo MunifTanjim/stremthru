@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"sync"
 	"syscall"
 	"time"
 
@@ -44,6 +45,38 @@ type UsenetFS struct {
 	aliases           map[string]string // alias name → real filename
 	segmentBufferSize int64
 	openFiles         []*UsenetFile
+
+	// fileSizes holds the size of each file whose first segment was
+	// fetched, so that archive readers, which open and stat each volume
+	// several times, fetch it once.
+	fileSizes   map[*nzb.File]int64
+	fileSizesMu sync.Mutex
+}
+
+// fileSize returns the size of f, from the yEnc header of its first segment.
+func (ufs *UsenetFS) fileSize(f *nzb.File) (int64, error) {
+	ufs.fileSizesMu.Lock()
+	size, ok := ufs.fileSizes[f]
+	ufs.fileSizesMu.Unlock()
+	if ok {
+		return size, nil
+	}
+
+	firstSegment, err := ufs.pool.fetchFirstSegment(ufs.ctx, f)
+	if err != nil {
+		return 0, err
+	}
+	ufs.setFileSize(f, firstSegment.FileSize)
+	return firstSegment.FileSize, nil
+}
+
+func (ufs *UsenetFS) setFileSize(f *nzb.File, size int64) {
+	ufs.fileSizesMu.Lock()
+	defer ufs.fileSizesMu.Unlock()
+	if ufs.fileSizes == nil {
+		ufs.fileSizes = make(map[*nzb.File]int64)
+	}
+	ufs.fileSizes[f] = size
 }
 
 func (ufs *UsenetFS) SetAliases(aliases map[string]string) {
@@ -96,10 +129,11 @@ func (ufs *UsenetFS) Open(name string) (fs.File, error) {
 		}
 	}
 
-	stream, err := NewFileStream(ufs.ctx, ufs.pool, fi.f, ufs.segmentBufferSize)
+	size, err := ufs.fileSize(fi.f)
 	if err != nil {
 		return nil, err
 	}
+	stream := newFileStream(ufs.ctx, ufs.pool, fi.f, ufs.segmentBufferSize, size)
 
 	fi.size = stream.Size()
 
@@ -123,11 +157,11 @@ func (ufs *UsenetFS) Stat(name string) (os.FileInfo, error) {
 		}
 	}
 
-	firstSegment, err := ufs.pool.fetchFirstSegment(ufs.ctx, fi.f)
+	size, err := ufs.fileSize(fi.f)
 	if err != nil {
 		return nil, err
 	}
-	fi.size = firstSegment.FileSize
+	fi.size = size
 
 	return &fi, nil
 }
