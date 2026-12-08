@@ -59,7 +59,7 @@ var _ = job.NewScheduler(&job.SchedulerConfig[JobData]{
 				return false
 			}
 
-			if !torznab_indexer.IsEnabled(indexer.Id) {
+			if current, err := torznab_indexer.GetById(indexer.Id); err != nil || current == nil || !current.IsActive() {
 				log.Info("indexer disabled, stopping", "indexer", indexer.Name)
 				return false
 			}
@@ -165,7 +165,8 @@ var _ = job.NewScheduler(&job.SchedulerConfig[JobData]{
 						}
 
 						start := time.Now()
-						qResults, err := client.Search(context.Background(), query)
+						settings := indexer.Settings.Data
+						qResults, err := settings.Search(context.Background(), client, query, rl.AllowPage)
 						if err != nil {
 							if e, ok := errors.AsType[*znab.Error](err); ok {
 								switch e.StatusCode {
@@ -289,7 +290,8 @@ var _ = job.NewScheduler(&job.SchedulerConfig[JobData]{
 			return madeProgress.Load()
 		}
 
-		indexers, err := torznab_indexer.GetAllEnabled()
+		// Feed-only indexers only hold pending items queued from feeds.
+		indexers, err := torznab_indexer.GetAllSearching()
 		if err != nil {
 			log.Error("failed to get indexers", "error", err)
 			return err

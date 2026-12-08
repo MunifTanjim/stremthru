@@ -88,13 +88,39 @@ var query_get_by_hashes = fmt.Sprintf(
 )
 
 func GetByHashes(storeCode store.StoreCode, hashes []string, sid string) ([]MagnetCache, error) {
+	return getByHashes(storeCode, hashes, sid, true)
+}
+
+// GetStatusByHashes returns the same entries as GetByHashes without loading
+// file lists: cached entries have no Files. Callers that only need the
+// cached/uncached status avoid aggregating every file of each season pack.
+func GetStatusByHashes(storeCode store.StoreCode, hashes []string, sid string) ([]MagnetCache, error) {
+	return getByHashes(storeCode, hashes, sid, false)
+}
+
+func getByHashes(storeCode store.StoreCode, hashes []string, sid string, withFiles bool) ([]MagnetCache, error) {
 	if len(hashes) == 0 {
 		return []MagnetCache{}, nil
 	}
 
-	filesByHash, err := torrent_stream.GetFilesByHashes(hashes)
+	filesByHash := map[string]torrent_stream.Files{}
+	// Without files, the SID filter only needs to know which torrents have a
+	// file for this SID (or the "*" wildcard).
+	var hashesWithSId map[string]bool
+	var err error
+	if withFiles {
+		filesByHash, err = torrent_stream.GetFilesByHashes(hashes)
+	} else if sid != "" {
+		hashesWithSId, err = torrent_stream.GetHashesWithSId(hashes, sid)
+	}
 	if err != nil {
 		return nil, err
+	}
+	matches := func(mc *MagnetCache) bool {
+		if withFiles {
+			return matchesSidFilter(mc, sid)
+		}
+		return sid == "" || !mc.IsCached || hashesWithSId[mc.Hash]
 	}
 
 	mcs := []MagnetCache{}
@@ -108,7 +134,7 @@ func GetByHashes(storeCode store.StoreCode, hashes []string, sid string) ([]Magn
 			if files, ok := filesByHash[cached.Hash]; ok && len(files) > 0 {
 				cached.Files = files
 			}
-			if matchesSidFilter(&cached, sid) {
+			if matches(&cached) {
 				mcs = append(mcs, cached)
 			}
 		} else {
@@ -157,7 +183,7 @@ func GetByHashes(storeCode store.StoreCode, hashes []string, sid string) ([]Magn
 			smc.Files = files
 		}
 
-		if matchesSidFilter(&smc, sid) {
+		if matches(&smc) {
 			mcs = append(mcs, smc)
 		}
 	}

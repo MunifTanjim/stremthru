@@ -226,6 +226,13 @@ func handleStrem(w http.ResponseWriter, r *http.Request) {
 				log.Debug("matched file using fileidx", "fileidx", file.GetIdx(), "filename", file.GetName())
 			}
 		}
+		if file == nil && len(videoFiles) == 1 && (isAnimeId || strings.HasPrefix(sid, "anidb:")) {
+			// An anime torrent with one video has nothing else to play. Do not
+			// tag it: the episode was not confirmed from the file.
+			file = videoFiles[0]
+			shouldTagStream = false
+			log.Debug("matched the only video file", "filename", file.GetName())
+		}
 		if file == nil && isIMDBId && (!strings.Contains(sid, ":") || len(videoFiles) == 1) {
 			if file = stremio_shared.MatchFileByLargestSize(videoFiles); file != nil {
 				log.Debug("matched file using largest size", "filename", file.GetName())
