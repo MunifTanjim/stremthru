@@ -17,9 +17,10 @@ func TestEnsureMagnetReusesCacheAcrossChangingDownloadLinks(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// The GUID is unique per server so -count=N does not reuse an earlier run's entry.
 	// The same release, fetched twice with the per-request token Prowlarr and Jackett add.
 	for _, token := range []string{"a", "b"} {
-		item := &Torz{GUID: "https://tracker.example/details/42", Indexer: "test", SourceLink: srv.URL + "/dl?file=x&link=" + token}
+		item := &Torz{GUID: srv.URL + "/details/42", Indexer: "test", SourceLink: srv.URL + "/dl?file=x&link=" + token}
 		if err := item.EnsureMagnet(context.Background()); err != nil {
 			t.Fatal(err)
 		}
