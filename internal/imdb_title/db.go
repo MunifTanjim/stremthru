@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/MunifTanjim/stremthru/internal/db"
 	"github.com/MunifTanjim/stremthru/internal/util"
@@ -262,10 +263,24 @@ var upsert_query_after_values = fmt.Sprintf(
 	Column.IsAdult,
 )
 
+type upsertQuery struct {
+	count int
+	query string
+}
+
+// Upsert runs with the dataset batch size almost every time, so the query for
+// the last count is kept.
+var lastUpsertQuery atomic.Pointer[upsertQuery]
+
 func get_upsert_query(count int) string {
-	return upsert_query_before_values +
+	if q := lastUpsertQuery.Load(); q != nil && q.count == count {
+		return q.query
+	}
+	query := upsert_query_before_values +
 		util.RepeatJoin(upsert_query_values_placeholder, count, ",") +
 		upsert_query_after_values
+	lastUpsertQuery.Store(&upsertQuery{count: count, query: query})
+	return query
 }
 
 func Upsert(titles []IMDBTitle) error {
@@ -273,7 +288,7 @@ func Upsert(titles []IMDBTitle) error {
 		return nil
 	}
 	query := get_upsert_query(len(titles))
-	var args []any
+	args := make([]any, 0, 6*len(titles))
 	for _, t := range titles {
 		args = append(args, t.TId, t.Title, t.OrigTitle, t.Year, t.Type, t.IsAdult)
 	}

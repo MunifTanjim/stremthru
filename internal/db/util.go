@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/MunifTanjim/stremthru/internal/util"
 )
@@ -115,6 +116,39 @@ func adaptQuery(query string) string {
 		return query
 	}
 
+	if !utf8.ValidString(query) {
+		return adaptQueryRunes(query)
+	}
+
+	count := strings.Count(query, "?")
+	if count == 0 {
+		return query
+	}
+
+	var q strings.Builder
+	// Each '?' becomes '$' plus at most len(Itoa(count)) digits.
+	q.Grow(len(query) + count*len(strconv.Itoa(count)))
+	var digits [20]byte
+	pos := 1
+	for {
+		i := strings.IndexByte(query, '?')
+		if i < 0 {
+			q.WriteString(query)
+			break
+		}
+		q.WriteString(query[:i])
+		q.WriteByte('$')
+		q.Write(strconv.AppendInt(digits[:0], int64(pos), 10))
+		pos++
+		query = query[i+1:]
+	}
+
+	return q.String()
+}
+
+// adaptQueryRunes is adaptQuery for a query that is not valid UTF-8: it writes
+// each invalid byte as U+FFFD, like ranging over the string does.
+func adaptQueryRunes(query string) string {
 	var q strings.Builder
 	pos := 1
 
