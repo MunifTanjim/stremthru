@@ -18,7 +18,36 @@ type MapIMDBResult struct {
 	Category torrent_info.TorrentInfoCategory
 }
 
+// imdbSearchKey is the input of the imdb title search for a torrent.
+type imdbSearchKey struct {
+	title     string
+	titleType imdb_title.SearchTitleType
+	year      int
+}
+
+// imdbSearchMemo keeps the imdb title searches of one chunk of torrents: the
+// episodes of a show share their title, so most searches repeat. A failed
+// search is not kept. Not safe for concurrent use.
+type imdbSearchMemo map[imdbSearchKey]*imdb_title.IMDBTitle
+
+// searchOne is imdb_title.SearchOne, memoized when memo is not nil.
+func (memo imdbSearchMemo) searchOne(title string, titleType imdb_title.SearchTitleType, year int) (*imdb_title.IMDBTitle, error) {
+	key := imdbSearchKey{title: title, titleType: titleType, year: year}
+	if imdbTitle, ok := memo[key]; ok {
+		return imdbTitle, nil
+	}
+	imdbTitle, err := imdb_title.SearchOne(title, titleType, year, false)
+	if err == nil && memo != nil {
+		memo[key] = imdbTitle
+	}
+	return imdbTitle, err
+}
+
 func MapTorrentToIMDB(hash string, tInfo torrent_info.TorrentInfo, onError MapIMDBErrorHandler) *MapIMDBResult {
+	return mapTorrentToIMDB(hash, tInfo, onError, nil)
+}
+
+func mapTorrentToIMDB(hash string, tInfo torrent_info.TorrentInfo, onError MapIMDBErrorHandler, memo imdbSearchMemo) *MapIMDBResult {
 	if !tInfo.IsParsed() {
 		return nil
 	}
@@ -46,7 +75,7 @@ func MapTorrentToIMDB(hash string, tInfo torrent_info.TorrentInfo, onError MapIM
 		category = torrent_info.TorrentInfoCategoryMovie
 	}
 
-	imdbTitle, err := imdb_title.SearchOne(tInfo.Title, titleType, tInfo.Year, false)
+	imdbTitle, err := memo.searchOne(tInfo.Title, titleType, tInfo.Year)
 	if err != nil {
 		if onError != nil {
 			onError("failed to search imdb title", err, "title", tInfo.Title, "year", tInfo.Year)
@@ -98,12 +127,13 @@ func InitMapIMDBTorrentWorker(conf *WorkerConfig) *Worker {
 						torrent_info.TorrentInfoCategoryMovie:  {},
 						torrent_info.TorrentInfoCategorySeries: {},
 					}
+					memo := imdbSearchMemo{}
 					for hash, tInfo := range tInfoByHash {
-						result := MapTorrentToIMDB(hash, tInfo, func(message string, err error, args ...any) {
+						result := mapTorrentToIMDB(hash, tInfo, func(message string, err error, args ...any) {
 							if err != nil {
 								w.Log.Error(message, append([]any{"error", err}, args...)...)
 							}
-						})
+						}, memo)
 						if result == nil {
 							continue
 						}

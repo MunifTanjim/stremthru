@@ -1,7 +1,6 @@
 package torrent_stream
 
 import (
-	"bytes"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
@@ -386,8 +385,10 @@ func GetReadCacheStats() (hit int64, miss int64) {
 	return readCacheHitCount.Load(), readCacheMissCount.Load()
 }
 
+var query_get_files_by_hashes_before_in = "SELECT h, " + db.FnJSONGroupArray + "(" + db.FnJSONObject + "('i', i, 'p', p, 's', s, 'sid', sid, 'asid', asid, 'src', src, 'vhash', vhash, 'mi', jsonb(mi))) AS files FROM " + TableName + " WHERE h "
+
 func GetFilesByHashes(hashes []string) (map[string]Files, error) {
-	byHash := map[string]Files{}
+	byHash := make(map[string]Files, len(hashes))
 
 	if len(hashes) == 0 {
 		return byHash, nil
@@ -412,7 +413,7 @@ func GetFilesByHashes(hashes []string) (map[string]Files, error) {
 
 	query_in_hashes, args := db.InStringValues(missedHashes)
 
-	rows, err := db.Query("SELECT h, "+db.FnJSONGroupArray+"("+db.FnJSONObject+"('i', i, 'p', p, 's', s, 'sid', sid, 'asid', asid, 'src', src, 'vhash', vhash, 'mi', jsonb(mi))) AS files FROM "+TableName+" WHERE h "+query_in_hashes+" GROUP BY h", args...)
+	rows, err := db.Query(query_get_files_by_hashes_before_in+query_in_hashes+" GROUP BY h", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -547,10 +548,23 @@ var record_streams_query_on_conflict = fmt.Sprintf(
 	}, " OR "),
 )
 
+// Record chunks have at most 150 rows, and the query depends only on the row
+// count, so it is built once per count.
+var recordQueryByCount [150 + 1]atomic.Pointer[string]
+
 func get_record_query(count int) string {
-	return record_streams_query_before_values +
+	if count < len(recordQueryByCount) {
+		if query := recordQueryByCount[count].Load(); query != nil {
+			return *query
+		}
+	}
+	query := record_streams_query_before_values +
 		util.RepeatJoin(record_streams_query_values_placeholder, count, ",") +
 		record_streams_query_on_conflict
+	if count < len(recordQueryByCount) {
+		recordQueryByCount[count].Store(&query)
+	}
+	return query
 }
 
 type prevRecordData struct {
@@ -560,9 +574,26 @@ type prevRecordData struct {
 
 // The cache only needs to identify a row, so it is keyed by a 128-bit hash of
 // "hash:path" instead of the full string.
-func prevRecordCacheKey(key string) string {
-	b := xxh3.HashString128(key).Bytes()
-	return string(b[:])
+func prevRecordCacheKey(hash, path string) string {
+	var buf [256]byte
+	b := append(buf[:0], hash...)
+	b = append(b, ':')
+	b = append(b, path...)
+	sum := xxh3.Hash128(b).Bytes()
+	return string(sum[:])
+}
+
+// recordFingerprint hashes the columns that a repeated write of the same file
+// would change.
+func recordFingerprint(idx int, size int64, sid, asid, vhash string, hasMediaInfo bool) uint64 {
+	var buf [256]byte
+	b := strconv.AppendInt(buf[:0], int64(idx), 10)
+	b = strconv.AppendInt(b, size, 10)
+	b = append(b, sid...)
+	b = append(b, asid...)
+	b = append(b, vhash...)
+	b = strconv.AppendBool(b, hasMediaInfo)
+	return xxh3.Hash(b)
 }
 
 var prevRecordCache = cache.NewLRUCache[prevRecordData](&cache.CacheConfig{
@@ -578,6 +609,16 @@ func GetWriteCacheStats() (hit int64, miss int64) {
 	return writeCacheHitCount.Load(), writeCacheMissCount.Load()
 }
 
+type recordFileKey struct {
+	hash, path string
+}
+
+type pendingRecord struct {
+	hash     string
+	cacheKey string
+	data     prevRecordData
+}
+
 func Record(items []InsertData, discardIdx bool) error {
 	if len(items) == 0 {
 		return nil
@@ -585,10 +626,10 @@ func Record(items []InsertData, discardIdx bool) error {
 
 	errs := []error{}
 	for cItems := range slices.Chunk(items, 150) {
-		seenFileMap := map[string]struct{}{}
-		recordDataByKey := map[string]prevRecordData{}
-
 		count := len(cItems)
+		seenFileMap := make(map[recordFileKey]struct{}, count)
+		pending := make([]pendingRecord, 0, count)
+
 		args := make([]any, 0, count*9)
 		for i := range cItems {
 			item := &cItems[i]
@@ -605,19 +646,13 @@ func Record(items []InsertData, discardIdx bool) error {
 			if sid == "" {
 				sid = "*"
 			}
-			key := item.Hash + ":" + item.Path
+			key := recordFileKey{item.Hash, item.Path}
 			if _, seen := seenFileMap[key]; !seen {
 				seenFileMap[key] = struct{}{}
-				var fpBuf bytes.Buffer
-				fpBuf.WriteString(strconv.Itoa(idx))
-				fpBuf.WriteString(strconv.FormatInt(item.Size, 10))
-				fpBuf.WriteString(sid)
-				fpBuf.WriteString(item.ASId)
-				fpBuf.WriteString(item.VideoHash)
-				fpBuf.WriteString(strconv.FormatBool(item.MediaInfo != nil))
-				fingerprint := xxh3.Hash(fpBuf.Bytes())
+				fingerprint := recordFingerprint(idx, item.Size, sid, item.ASId, item.VideoHash, item.MediaInfo != nil)
+				cacheKey := prevRecordCacheKey(item.Hash, item.Path)
 				var prev prevRecordData
-				if prevRecordCache.Get(prevRecordCacheKey(key), &prev) && (prev.Source == item.Source || prev.Source == "dht" || prev.Source == "tor" || prev.Fingerprint == fingerprint) {
+				if prevRecordCache.Get(cacheKey, &prev) && (prev.Source == item.Source || prev.Source == "dht" || prev.Source == "tor" || prev.Fingerprint == fingerprint) {
 					writeCacheHitCount.Add(1)
 					count--
 					continue
@@ -634,7 +669,11 @@ func Record(items []InsertData, discardIdx bool) error {
 					item.VideoHash,
 					JSONBMediaInfo(item.MediaInfo),
 				)
-				recordDataByKey[key] = prevRecordData{Source: item.Source, Fingerprint: fingerprint}
+				pending = append(pending, pendingRecord{
+					hash:     item.Hash,
+					cacheKey: cacheKey,
+					data:     prevRecordData{Source: item.Source, Fingerprint: fingerprint},
+				})
 			} else {
 				log.Debug("skipped duplicate file", "hash", item.Hash, "path", item.Path)
 				count--
@@ -650,12 +689,12 @@ func Record(items []InsertData, discardIdx bool) error {
 		} else {
 			log.Debug("recorded torrent stream", "count", count)
 			invalidatedHashes := util.NewSet[string]()
-			for key, data := range recordDataByKey {
-				prevRecordCache.Add(prevRecordCacheKey(key), data)
-				hash, _, _ := strings.Cut(key, ":")
-				if !invalidatedHashes.Has(hash) {
-					filesByHashCache.Remove(hash)
-					invalidatedHashes.Add(hash)
+			for i := range pending {
+				p := &pending[i]
+				prevRecordCache.Add(p.cacheKey, p.data)
+				if !invalidatedHashes.Has(p.hash) {
+					filesByHashCache.Remove(p.hash)
+					invalidatedHashes.Add(p.hash)
 				}
 			}
 		}
