@@ -3,6 +3,7 @@ package worker
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MunifTanjim/stremthru/internal/config"
@@ -180,18 +181,20 @@ func NewWorker(conf *WorkerConfig) *Worker {
 	jobTracker := NewJobTracker[struct{}](conf.Name, jobTrackerExpiresIn)
 	worker.jobTracker = jobTracker
 
-	jobId := ""
+	// shared by the task runs (incl. the startup clone), their heartbeat and ErrFunc
+	var runningJobId atomic.Value
+	runningJobId.Store("")
 	id, err := worker.scheduler.Add(&tasks.Task{
 		Interval:          conf.Interval,
 		RunSingleInstance: true,
 		TaskFunc: func() (err error) {
-			isAlreadyRunning := jobId != ""
+			isAlreadyRunning := runningJobId.Load() != ""
 			defer func() {
 				if perr, stack := util.HandlePanic(recover(), true); perr != nil {
 					err = perr
 					log.Error("Worker Panic", "error", err, "stack", stack)
 				} else if err == nil && !isAlreadyRunning {
-					jobId = ""
+					runningJobId.Store("")
 				}
 				worker.onEnd()
 			}()
@@ -261,7 +264,8 @@ func NewWorker(conf *WorkerConfig) *Worker {
 				}
 			}
 
-			jobId = time.Now().Format(time.DateTime)
+			jobId := time.Now().Format(time.DateTime)
+			runningJobId.Store(jobId)
 
 			err = jobTracker.Set(jobId, "started", "", nil)
 			if err != nil {
@@ -281,7 +285,7 @@ func NewWorker(conf *WorkerConfig) *Worker {
 				for {
 					select {
 					case <-heartbeat.C:
-						if jobId == "" {
+						if runningJobId.Load() == "" {
 							return
 						}
 						if err := jobTracker.Set(jobId, "started", "", nil); err != nil {
@@ -311,11 +315,12 @@ func NewWorker(conf *WorkerConfig) *Worker {
 		ErrFunc: func(err error) {
 			log.Error("Worker Failure", "error", err)
 
+			jobId := runningJobId.Load().(string)
 			defer func() {
 				if perr, stack := util.HandlePanic(recover(), true); perr != nil {
 					log.Error("Worker Err Panic", "error", perr, "stack", stack)
 				}
-				jobId = ""
+				runningJobId.Store("")
 			}()
 
 			if terr := jobTracker.Set(jobId, "failed", err.Error(), nil); terr != nil {
