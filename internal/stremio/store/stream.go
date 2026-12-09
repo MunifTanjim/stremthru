@@ -351,6 +351,8 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	streams := make([]*stremio.Stream, len(matchers))
 	for i, matcher := range matchers {
 		wg.Go(func() {
+			// each matcher resolves its own season/episode
+			season, episode := season, episode
 			cInfo, err := getStoreContentInfo(matcher.Store, matcher.StoreToken, matcher.MagnetId, matcher.ClientIP, matcher.IdR)
 			if err != nil {
 				errs[i] = err
