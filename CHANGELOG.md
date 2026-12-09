@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.107.0](https://github.com/MunifTanjim/stremthru/compare/0.106.0...0.107.0) (2026-12-09)
+
+
+### Features
+
+* **debug:** add database pool stats endpoint ([166c8f2](https://github.com/MunifTanjim/stremthru/commit/166c8f25c6966d91f1072510a01ac3a68aedba31))
+
+
+### Performance Improvements
+
+* **config:** enable keep-alive for outbound http connections ([827fd8e](https://github.com/MunifTanjim/stremthru/commit/827fd8e43191b4f66d5feae852e12ef7470d4116))
+
 ## [0.106.0](https://github.com/MunifTanjim/stremthru/compare/0.105.4...0.106.0) (2026-12-05)
 
 
