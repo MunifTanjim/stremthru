@@ -23,6 +23,7 @@ func handleConfigure(w http.ResponseWriter, r *http.Request) {
 		SendError(w, r, err)
 		return
 	}
+	ud.loadTransformers(r)
 
 	td := getTemplateData(ud, w, r)
 	for i := range td.Configs {

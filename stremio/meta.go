@@ -92,9 +92,25 @@ type MetaVideo struct {
 
 type metaVideo MetaVideo
 
+// mayUnmarshalAsString reports whether data can decode into a string,
+// i.e. whether it starts like a JSON string or null.
+func mayUnmarshalAsString(data []byte) bool {
+	for _, c := range data {
+		switch c {
+		case ' ', '\t', '\n', '\r':
+			continue
+		case '"', 'n':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func (mv *MetaVideo) UnmarshalJSON(data []byte) error {
 	var id string
-	if err := json.Unmarshal(data, &id); err == nil {
+	if mayUnmarshalAsString(data) && json.Unmarshal(data, &id) == nil {
 		mv.Id = id
 		mv.id_only = true
 		return nil
