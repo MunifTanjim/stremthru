@@ -3,6 +3,7 @@ package core
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 )
 
@@ -22,9 +23,22 @@ var ipRequestHeaders = []string{
 	"Cf-Pseudo-IPv4",      // Cloudflare fallback
 }
 
+// canonical forms of ipRequestHeaders, for direct lookup in http.Header
+var ipRequestHeaderKeys = func() []string {
+	keys := make([]string, len(ipRequestHeaders))
+	for i, header := range ipRequestHeaders {
+		keys[i] = http.CanonicalHeaderKey(header)
+	}
+	return keys
+}()
+
 func isCorrectIP(input string) bool {
-	ip := net.ParseIP(input)
-	return ip != nil && !ip.IsPrivate() && !ip.IsLoopback()
+	if input == "" {
+		return false
+	}
+	// same acceptance as net.ParseIP, which rejects zones
+	ip, err := netip.ParseAddr(input)
+	return err == nil && ip.Zone() == "" && !ip.IsPrivate() && !ip.IsLoopback()
 }
 
 func getClientIPFromXForwardedFor(headers string) (string, bool) {
@@ -33,7 +47,10 @@ func getClientIPFromXForwardedFor(headers string) (string, bool) {
 	}
 	for ip := range strings.SplitSeq(headers, ",") {
 		ip = strings.TrimSpace(ip)
-		if host, _, err := net.SplitHostPort(ip); err == nil {
+		// net.SplitHostPort always fails without a colon
+		if strings.IndexByte(ip, ':') == -1 {
+			ip = strings.TrimSuffix(strings.TrimPrefix(ip, "["), "]")
+		} else if host, _, err := net.SplitHostPort(ip); err == nil {
 			ip = host
 		} else {
 			ip = strings.TrimSuffix(strings.TrimPrefix(ip, "["), "]")
@@ -45,16 +62,23 @@ func getClientIPFromXForwardedFor(headers string) (string, bool) {
 	return "", false
 }
 
+func headerValue(h http.Header, canonicalKey string) string {
+	if v := h[canonicalKey]; len(v) > 0 {
+		return v[0]
+	}
+	return ""
+}
+
 // Credit: https://github.com/pbojinov/request-ip/blob/e1d0f4b89edf26c77cf62b5ef662ba1a0bd1c9fd/src/index.js#L55
 func GetRequestIP(r *http.Request) string {
-	for _, header := range ipRequestHeaders {
+	for _, header := range ipRequestHeaderKeys {
 		switch header {
 		case "X-Forwarded-For":
-			if host, ok := getClientIPFromXForwardedFor(r.Header.Get(header)); ok {
+			if host, ok := getClientIPFromXForwardedFor(headerValue(r.Header, header)); ok {
 				return host
 			}
 		default:
-			if host := r.Header.Get(header); isCorrectIP(host) {
+			if host := headerValue(r.Header, header); isCorrectIP(host) {
 				return host
 			}
 		}
@@ -68,9 +92,11 @@ func GetRequestIP(r *http.Request) string {
 }
 
 func GetClientIP(r *http.Request) string {
-	ip := r.URL.Query().Get("client_ip")
-	if isCorrectIP(ip) {
-		return ip
+	// every encoding of the key "client_ip" contains either itself or a '%'
+	if q := r.URL.RawQuery; strings.Contains(q, "client_ip") || strings.IndexByte(q, '%') != -1 {
+		if ip := r.URL.Query().Get("client_ip"); isCorrectIP(ip) {
+			return ip
+		}
 	}
 	return GetRequestIP(r)
 }

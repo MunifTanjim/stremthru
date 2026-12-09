@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -200,13 +201,21 @@ func CreateProxyLink(r *http.Request, link string, headers map[string]string, tu
 		encodedToken = token
 	}
 
-	pLink := ExtractRequestBaseURL(r).JoinPath("/v0/proxy", encodedToken)
-
 	if filename == "" {
 		filename, _, _ = strings.Cut(filepath.Base(link), "?")
 	}
-	if filename != "" {
-		pLink = pLink.JoinPath(filename)
+
+	var pLink *url.URL
+	switch {
+	case filename == "":
+		pLink = ExtractRequestBaseURL(r).JoinPath("/v0/proxy", encodedToken)
+	case strings.IndexByte(filename, '%') == -1:
+		// same as joining the filename after the token: the whole path is
+		// cleaned either way, and the token needs no escaping
+		pLink = ExtractRequestBaseURL(r).JoinPath("/v0/proxy", encodedToken, filename)
+	default:
+		// an invalid escape in filename makes its JoinPath a no-op
+		pLink = ExtractRequestBaseURL(r).JoinPath("/v0/proxy", encodedToken).JoinPath(filename)
 	}
 
 	return pLink.String(), nil

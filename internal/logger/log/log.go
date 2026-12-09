@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 	_ "time/tzdata"
 
@@ -53,8 +54,48 @@ type Logger struct {
 	ctx context.Context
 }
 
+// lazyHandler defers binding args to the base logger until a record is
+// handled, so loggers that never log do not pay for preformatting the args.
+type lazyHandler struct {
+	base  *slog.Logger
+	args  []any
+	bound atomic.Pointer[boundHandler]
+}
+
+type boundHandler struct {
+	slog.Handler
+}
+
+func (h *lazyHandler) handler() slog.Handler {
+	if b := h.bound.Load(); b != nil {
+		return b.Handler
+	}
+	b := &boundHandler{h.base.With(h.args...).Handler()}
+	if h.bound.CompareAndSwap(nil, b) {
+		return b.Handler
+	}
+	return h.bound.Load().Handler
+}
+
+// Binding attributes does not change the level check.
+func (h *lazyHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.base.Handler().Enabled(ctx, level)
+}
+
+func (h *lazyHandler) Handle(ctx context.Context, r slog.Record) error {
+	return h.handler().Handle(ctx, r)
+}
+
+func (h *lazyHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return h.handler().WithAttrs(attrs)
+}
+
+func (h *lazyHandler) WithGroup(name string) slog.Handler {
+	return h.handler().WithGroup(name)
+}
+
 func New(ctx context.Context, args ...any) *Logger {
-	return &Logger{L: slog.With(args...), ctx: ctx}
+	return &Logger{L: slog.New(&lazyHandler{base: slog.Default(), args: args}), ctx: ctx}
 }
 
 func (l *Logger) With(args ...any) *Logger {
