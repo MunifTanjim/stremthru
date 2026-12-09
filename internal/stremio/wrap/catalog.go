@@ -46,9 +46,9 @@ func (ud UserData) fetchAddonCatalog(ctx *Ctx, w http.ResponseWriter, r *http.Re
 	})
 }
 
-func (ud UserData) fetchCatalog(ctx *Ctx, rType, id, extra string) (*stremio.CatalogHandlerResponse, error) {
+func (ud UserData) fetchCatalog(ctx *Ctx, r *http.Request, rType, id, extra string) (*stremio.CatalogHandlerResponse, error) {
 	if id == catalog_id_calendar_videos || id == catalog_id_last_videos {
-		return ud.fetchCatalogWithMetasDetails(ctx, rType, id, extra)
+		return ud.fetchCatalogWithMetasDetails(ctx, r, rType, id, extra)
 	}
 
 	idx, catalogId, err := parseCatalogId(id, &ud)
@@ -57,6 +57,7 @@ func (ud UserData) fetchCatalog(ctx *Ctx, rType, id, extra string) (*stremio.Cat
 	}
 
 	res, err := addon.FetchCatalog(&stremio_addon.FetchCatalogParams{
+		Ctx:      stremio_addon.Ctx{Context: r.Context()},
 		BaseURL:  ud.Upstreams[idx].baseUrl,
 		Type:     rType,
 		Id:       catalogId,
@@ -86,7 +87,7 @@ func (ud UserData) fetchCatalog(ctx *Ctx, rType, id, extra string) (*stremio.Cat
 	return &res.Data, nil
 }
 
-func (ud UserData) fetchCatalogWithMetasDetails(ctx *Ctx, rType, id, extra string) (*stremio.CatalogHandlerResponse, error) {
+func (ud UserData) fetchCatalogWithMetasDetails(ctx *Ctx, r *http.Request, rType, id, extra string) (*stremio.CatalogHandlerResponse, error) {
 	log := ctx.Log
 
 	upstreams, err := ud.getUpstreams(ctx, stremio.ResourceNameCatalog, rType, id)
@@ -108,6 +109,7 @@ func (ud UserData) fetchCatalogWithMetasDetails(ctx *Ctx, rType, id, extra strin
 	for i := range upstreams {
 		wg.Go(func() {
 			res, err := addon.FetchCatalog(&stremio_addon.FetchCatalogParams{
+				Ctx:      stremio_addon.Ctx{Context: r.Context()},
 				BaseURL:  upstreams[i].baseUrl,
 				Type:     rType,
 				Id:       id,
@@ -128,7 +130,7 @@ func (ud UserData) fetchCatalogWithMetasDetails(ctx *Ctx, rType, id, extra strin
 
 	for i, chunk := range chunks {
 		if errs[i] != nil {
-			log.Error("failed to fetch catalog", "error", errs[i], "hostname", upstreams[i].baseUrl.Hostname())
+			log.Log(fetchErrorLevel(r, errs[i]), "failed to fetch catalog", "error", errs[i], "hostname", upstreams[i].baseUrl.Hostname())
 			continue
 		}
 		for j := range chunk {
