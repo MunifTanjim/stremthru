@@ -69,11 +69,6 @@ func parseStringId(input string) string {
 }
 
 func SyncDataset() error {
-	lastUpdatedAt, err := getLastUpdated()
-	if err != nil {
-		return err
-	}
-
 	Kitsu := kitsu.GetSystemKitsu()
 
 	ds := util.NewTSVDataset(&util.TSVDatasetConfig[Mapping]{
@@ -82,11 +77,10 @@ func SyncDataset() error {
 			DownloadDir: path.Join(config.DataDir, "animeapi"),
 			URL:         "https://raw.githubusercontent.com/nattadasu/animeApi/refs/heads/v3/database/animeapi.tsv",
 			Log:         datasetLog,
-			GetDownloadFileTime: func() time.Time {
-				return lastUpdatedAt
-			},
+			// animeapi.my.id/updated is gone (402 DEPLOYMENT_DISABLED), so refresh
+			// daily like anime-lists instead of asking when the dataset changed.
 			IsStale: func(t time.Time) bool {
-				return t.Before(lastUpdatedAt)
+				return t.Before(time.Now().Add(-24 * time.Hour))
 			},
 		},
 		HasHeaders: true,

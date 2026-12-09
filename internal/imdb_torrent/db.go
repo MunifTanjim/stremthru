@@ -209,8 +209,11 @@ func GetMappingsByHashes(hashes []string, cursor string, limit int, includeMappe
 		}
 
 		if cursor != "" {
+			// A torrent can map to several IMDb titles (MatchLab maps mixed
+			// packs per work), so the cursor torrent's time is aggregated:
+			// a scalar subquery must return one row on PostgreSQL.
 			query += fmt.Sprintf(
-				" WHERE (uat < (SELECT %s FROM %s WHERE %s = ?) OR (uat = (SELECT %s FROM %s WHERE %s = ?) AND hash > ?))",
+				" WHERE (uat < (SELECT MIN(%s) FROM %s WHERE %s = ?) OR (uat = (SELECT MIN(%s) FROM %s WHERE %s = ?) AND hash > ?))",
 				Column.UAt, TableName, Column.Hash,
 				Column.UAt, TableName, Column.Hash,
 			)
@@ -249,7 +252,7 @@ func GetMappingsByHashes(hashes []string, cursor string, limit int, includeMappe
 
 		if cursor != "" {
 			query += fmt.Sprintf(
-				" AND (COALESCE(it.%s, ts.uat, ti.created_at) < (SELECT COALESCE(it2.%s, ti2.created_at) FROM torrent_info ti2 LEFT JOIN %s it2 ON it2.%s = ti2.hash WHERE ti2.hash = ?) OR (COALESCE(it.%s, ts.uat, ti.created_at) = (SELECT COALESCE(it2.%s, ti2.created_at) FROM torrent_info ti2 LEFT JOIN %s it2 ON it2.%s = ti2.hash WHERE ti2.hash = ?) AND ti.hash > ?))",
+				" AND (COALESCE(it.%s, ts.uat, ti.created_at) < (SELECT MIN(COALESCE(it2.%s, ti2.created_at)) FROM torrent_info ti2 LEFT JOIN %s it2 ON it2.%s = ti2.hash WHERE ti2.hash = ?) OR (COALESCE(it.%s, ts.uat, ti.created_at) = (SELECT MIN(COALESCE(it2.%s, ti2.created_at)) FROM torrent_info ti2 LEFT JOIN %s it2 ON it2.%s = ti2.hash WHERE ti2.hash = ?) AND ti.hash > ?))",
 				Column.UAt, Column.UAt, TableName, Column.Hash,
 				Column.UAt, Column.UAt, TableName, Column.Hash,
 			)

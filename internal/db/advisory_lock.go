@@ -103,28 +103,23 @@ type postgresAdvisoryLock struct {
 	keyB  int32
 }
 
-func (l *postgresAdvisoryLock) commit() {
+// close returns the pinned connection once no lock is held.
+func (l *postgresAdvisoryLock) close() {
 	if l.Executor == nil {
 		return
 	}
-	err := l.Executor.(*Tx).Commit()
-	if err != nil {
-		lockLog.Error("lock tx commit failed", "error", err, "name", l.name)
-		return
+	if err := l.Executor.(*AdvisoryLockConn).Close(); err != nil {
+		lockLog.Error("lock conn close failed", "error", err, "name", l.name)
 	}
 	l.Executor = nil
 }
 
-// releases the tx (and its pooled connection) when no lock is held
-func (l *postgresAdvisoryLock) rollbackIfUnlocked() {
-	if l.count != 0 || l.Executor == nil {
+// releases the pinned connection when no lock is held
+func (l *postgresAdvisoryLock) closeIfUnlocked() {
+	if l.count != 0 {
 		return
 	}
-	err := l.Executor.(*Tx).Rollback()
-	if err != nil {
-		lockLog.Error("lock tx rollback failed", "error", err, "name", l.name)
-	}
-	l.Executor = nil
+	l.close()
 }
 
 func (l *postgresAdvisoryLock) GetName() string {
@@ -133,14 +128,14 @@ func (l *postgresAdvisoryLock) GetName() string {
 
 func (l *postgresAdvisoryLock) Acquire() bool {
 	if l.Executor == nil {
-		lockLog.Error("acquire failed, lock tx closed", "name", l.name)
+		lockLog.Error("acquire failed, lock conn closed", "name", l.name)
 		return false
 	}
 	_, err := l.Exec("SELECT pg_advisory_lock(?, ?)", l.keyA, l.keyB)
 	if err != nil {
 		lockLog.Error("acquire failed", "error", err, "name", l.name)
 		l.err = errors.Join(l.err, err)
-		l.rollbackIfUnlocked()
+		l.closeIfUnlocked()
 		return false
 	}
 	l.count++
@@ -149,7 +144,7 @@ func (l *postgresAdvisoryLock) Acquire() bool {
 
 func (l *postgresAdvisoryLock) TryAcquire() bool {
 	if l.Executor == nil {
-		lockLog.Error("try acquire failed, lock tx closed", "name", l.name)
+		lockLog.Error("try acquire failed, lock conn closed", "name", l.name)
 		return false
 	}
 	row := l.QueryRow("SELECT pg_try_advisory_lock(?, ?)", l.keyA, l.keyB)
@@ -157,11 +152,11 @@ func (l *postgresAdvisoryLock) TryAcquire() bool {
 	if err := row.Scan(&acquired); err != nil {
 		l.err = errors.Join(l.err, err)
 		lockLog.Error("try acquire failed", "error", l.err, "name", l.name)
-		l.rollbackIfUnlocked()
+		l.closeIfUnlocked()
 		return false
 	} else if !acquired {
 		lockLog.Debug("try acquire failed", "name", l.name, "count", l.count)
-		l.rollbackIfUnlocked()
+		l.closeIfUnlocked()
 		return false
 	}
 	l.count++
@@ -170,7 +165,7 @@ func (l *postgresAdvisoryLock) TryAcquire() bool {
 
 func (l *postgresAdvisoryLock) Release() bool {
 	if l.count == 0 {
-		l.commit()
+		l.close()
 		return false
 	}
 	row := l.QueryRow("SELECT pg_advisory_unlock(?, ?)", l.keyA, l.keyB)
@@ -185,14 +180,14 @@ func (l *postgresAdvisoryLock) Release() bool {
 	}
 	l.count--
 	if l.count == 0 {
-		l.commit()
+		l.close()
 	}
 	return true
 }
 
 func (l *postgresAdvisoryLock) ReleaseAll() bool {
 	if l.count == 0 {
-		l.commit()
+		l.close()
 		return false
 	}
 	for range l.count {
@@ -213,14 +208,14 @@ func (l *postgresAdvisoryLock) Err() error {
 
 func postgresNewAdvisoryLock(names ...string) AdvisoryLock {
 	name := strings.Join(names, ":")
-	tx, err := Begin()
+	conn, err := OpenAdvisoryLockConn()
 	if err != nil {
-		lockLog.Error("lock tx begin failed", "error", err, "name", name)
+		lockLog.Error("lock conn open failed", "error", err, "name", name)
 		return nil
 	}
 	keyA, keyB := getAdvisoryLockKeyPair(names...)
 	return &postgresAdvisoryLock{
-		Executor: tx,
+		Executor: conn,
 		name:     name,
 		keyA:     int32(keyA),
 		keyB:     int32(keyB),
