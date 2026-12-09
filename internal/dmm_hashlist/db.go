@@ -1,7 +1,6 @@
 package dmm_hashlist
 
 import (
-	"database/sql"
 	"fmt"
 
 	"github.com/MunifTanjim/stremthru/internal/db"
@@ -27,22 +26,32 @@ var Column = ColumnStruct{
 	CAt:        "cat",
 }
 
-var exist_query = fmt.Sprintf(
-	"SELECT %s FROM %s WHERE %s = ?",
+var list_ids_query = fmt.Sprintf(
+	"SELECT %s FROM %s",
 	Column.Id,
 	TableName,
-	Column.Id,
 )
 
-func Exists(id string) (bool, error) {
-	row := db.QueryRow(exist_query, id)
-	if err := row.Scan(&id); err != nil {
-		if err == sql.ErrNoRows {
-			return false, nil
-		}
-		return false, err
+// ListIds returns the ids of the processed hashlists.
+func ListIds() (map[string]struct{}, error) {
+	rows, err := db.Query(list_ids_query)
+	if err != nil {
+		return nil, err
 	}
-	return true, nil
+	defer rows.Close()
+
+	ids := map[string]struct{}{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 var insert_query = fmt.Sprintf(
