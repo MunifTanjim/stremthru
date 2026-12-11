@@ -17,6 +17,12 @@ import (
 
 const sqliteDefaultMaxConns = 8
 
+// sqliteConnMaxIdleTime is how long an idle SQLite connection stays open. A
+// new connection re-runs the DSN pragmas, reads the schema again and starts
+// with an empty page cache, so connections are kept across bursts of queries,
+// and are closed only after this long without use to give their memory back.
+const sqliteConnMaxIdleTime = 5 * time.Minute
+
 type DB struct {
 	*sql.DB
 	URI     ConnectionURI
@@ -239,7 +245,11 @@ func Open() *DB {
 		}
 		database.SetMaxOpenConns(maxConns)
 		if connUri.MinConnection != 0 {
+			// min_conns idle connections stay open for good.
 			database.SetMaxIdleConns(connUri.MinConnection)
+		} else {
+			database.SetMaxIdleConns(maxConns)
+			database.SetConnMaxIdleTime(sqliteConnMaxIdleTime)
 		}
 		db.DB = database
 		db.onClose = func() error {
