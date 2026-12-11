@@ -62,6 +62,7 @@ var defaultValueByEnv = map[string]map[string]string{
 		"STREMTHRU_LOG_LEVEL":                              "INFO",
 		"STREMTHRU_PORT":                                   "8080",
 		"STREMTHRU_STORE_CONTENT_PROXY":                    "*:true",
+		"STREMTHRU_TOKEN_MAX_LIFETIME":                     "24h",
 		"STREMTHRU_STORE_TUNNEL":                           "*:true",
 		"STREMTHRU_STORE_CLIENT_USER_AGENT":                "stremthru",
 		"STREMTHRU_INTEGRATION_ANILIST_LIST_STALE_TIME":    "12h",
