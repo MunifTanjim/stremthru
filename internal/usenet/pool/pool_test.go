@@ -586,6 +586,118 @@ func TestFetchSegment_Singleflight(t *testing.T) {
 	assert.Equal(t, 1, countBodyRequests(server1, messageId), "Server should receive exactly 1 BODY request (singleflight)")
 }
 
+// newBlockedFetch returns a pool whose only connection is held by the test, so a fetch
+// started on it stays pending (waiting for a connection) until release is called.
+func newBlockedFetch(t *testing.T, testData []byte, messageId string) (usenetPool *Pool, segment *nzb.Segment, server *nntptest.Server, release func()) {
+	server = nntptest.NewServer(t, "200 NNTP Service Ready")
+	setupServerWithSegment(t, server, messageId, testData)
+	server.Start(t)
+
+	pool := nntptest.NewPool(t, server, &nntp.PoolConfig{MaxSize: 1})
+	heldConn, err := pool.Acquire(t.Context())
+	require.NoError(t, err)
+	var once sync.Once
+	release = func() { once.Do(heldConn.Release) }
+	t.Cleanup(release)
+
+	usenetPool = &Pool{
+		Log: logger.Scoped("test/usenet/pool"),
+		providers: []*providerPool{
+			{Pool: pool, priority: 0, isBackup: false},
+		},
+		segmentCache: getNoopSegmentCache(),
+	}
+	segment = &nzb.Segment{MessageId: messageId, Bytes: int64(len(testData)), Number: 1}
+	return usenetPool, segment, server, release
+}
+
+// waitForFetchWaiters waits until the shared fetch for messageId has n waiters, and returns it.
+func waitForFetchWaiters(t *testing.T, p *Pool, messageId string, n int) *segmentFetch {
+	t.Helper()
+	var f *segmentFetch
+	require.Eventually(t, func() bool {
+		p.fetchesMutex.Lock()
+		defer p.fetchesMutex.Unlock()
+		f = p.fetches[messageId]
+		return f != nil && f.waiters == n
+	}, 2*time.Second, 5*time.Millisecond, "shared fetch did not reach %d waiters", n)
+	return f
+}
+
+// A requester that joined a shared fetch must not fail because the first requester went away.
+func TestFetchSegment_SharedFetchOutlivesFirstCaller(t *testing.T) {
+	testData := []byte("shared segment survives the first caller")
+	messageId := "shared-context@example.com"
+	usenetPool, segment, server, release := newBlockedFetch(t, testData, messageId)
+
+	firstCtx, cancelFirst := context.WithCancel(t.Context())
+	defer cancelFirst()
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := usenetPool.fetchSegment(firstCtx, segment, []string{"alt.test"})
+		firstDone <- err
+	}()
+	waitForFetchWaiters(t, usenetPool, messageId, 1) // first requester is now waiting for the held connection
+
+	type fetchResult struct {
+		data *SegmentData
+		err  error
+	}
+	secondDone := make(chan fetchResult, 1)
+	go func() {
+		data, err := usenetPool.fetchSegment(t.Context(), segment, []string{"alt.test"})
+		secondDone <- fetchResult{data: data, err: err}
+	}()
+	waitForFetchWaiters(t, usenetPool, messageId, 2) // second requester has joined the shared fetch
+
+	cancelFirst()
+	require.ErrorIs(t, <-firstDone, context.Canceled)
+	release()
+
+	select {
+	case result := <-secondDone:
+		require.NoError(t, result.err)
+		require.NotNil(t, result.data)
+		assert.Equal(t, testData, result.data.Body)
+	case <-time.After(2 * time.Second):
+		t.Fatal("remaining requester did not receive the shared segment")
+	}
+	assert.Equal(t, 1, countBodyRequests(server, messageId), "shared fetch should issue one BODY request")
+}
+
+// Once the last requester is gone the shared fetch must stop, not keep running detached.
+func TestFetchSegment_SharedFetchCancelledWithLastCaller(t *testing.T) {
+	testData := []byte("nobody is waiting for this segment")
+	messageId := "shared-cancel@example.com"
+	usenetPool, segment, server, release := newBlockedFetch(t, testData, messageId)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := usenetPool.fetchSegment(ctx, segment, []string{"alt.test"})
+		done <- err
+	}()
+	f := waitForFetchWaiters(t, usenetPool, messageId, 1)
+
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	release()
+
+	// a leaked fetch would grab the freed connection and issue BODY before it ends
+	select {
+	case <-f.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("abandoned fetch did not end")
+	}
+	assert.Equal(t, 0, countBodyRequests(server, messageId), "abandoned fetch must not reach the server")
+
+	// a later requester starts a fresh fetch and succeeds
+	data, err := usenetPool.fetchSegment(t.Context(), segment, []string{"alt.test"})
+	require.NoError(t, err)
+	assert.Equal(t, testData, data.Body)
+}
+
 func TestFetchSegment_NoProvidersConfigured(t *testing.T) {
 	messageId := "noproviders@example.com"
 
