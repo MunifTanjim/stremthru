@@ -2,12 +2,53 @@ package usenet_webdav
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path"
+	"sync"
 
 	"github.com/MunifTanjim/stremthru/internal/usenet/nzb_info"
 	"golang.org/x/net/webdav"
 )
+
+type nzbInfoListingKey struct{}
+
+// nzbInfoListing holds the nzb_info rows read for one request. The webdav
+// handler stats and opens a path several times per request, and a PROPFIND
+// does so for each entry it lists, so the request reads the table once.
+type nzbInfoListing struct {
+	mu    sync.Mutex
+	infos []nzb_info.NZBInfo
+}
+
+// withNZBInfoListing gives each request a listing to share between its
+// lookups.
+func withNZBInfoListing(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), nzbInfoListingKey{}, &nzbInfoListing{})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// getNZBInfos returns every nzb_info row, read once per request when ctx
+// carries a listing. A failed read is not kept, so the next lookup reads
+// again.
+func getNZBInfos(ctx context.Context) ([]nzb_info.NZBInfo, error) {
+	listing, ok := ctx.Value(nzbInfoListingKey{}).(*nzbInfoListing)
+	if !ok {
+		return nzb_info.GetAll()
+	}
+	listing.mu.Lock()
+	defer listing.mu.Unlock()
+	if listing.infos == nil {
+		infos, err := nzb_info.GetAll()
+		if err != nil {
+			return nil, err
+		}
+		listing.infos = infos
+	}
+	return listing.infos, nil
+}
 
 var _ webdav.FileSystem = (*FileSystem)(nil)
 
@@ -49,7 +90,7 @@ func (fs *FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error
 	}
 
 	nzbName := parts[0]
-	info, err := fs.findNZBInfoByName(nzbName)
+	info, err := fs.findNZBInfoByName(ctx, nzbName)
 	if err != nil {
 		return nil, pathError("stat", name, err)
 	}
@@ -88,7 +129,7 @@ func (fs *FileSystem) open(ctx context.Context, name string) (webdav.File, error
 	}
 
 	nzbName := parts[0]
-	info, err := fs.findNZBInfoByName(nzbName)
+	info, err := fs.findNZBInfoByName(ctx, nzbName)
 	if err != nil {
 		return nil, pathError("open", name, err)
 	}
@@ -114,8 +155,8 @@ func (fs *FileSystem) open(ctx context.Context, name string) (webdav.File, error
 	return fs.openContentFile(ctx, info, entry)
 }
 
-func (fs *FileSystem) findNZBInfoByName(name string) (*nzb_info.NZBInfo, error) {
-	infos, err := nzb_info.GetAll()
+func (fs *FileSystem) findNZBInfoByName(ctx context.Context, name string) (*nzb_info.NZBInfo, error) {
+	infos, err := getNZBInfos(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +170,7 @@ func (fs *FileSystem) findNZBInfoByName(name string) (*nzb_info.NZBInfo, error) 
 }
 
 func (fs *FileSystem) openRootDir(ctx context.Context) (webdav.File, error) {
-	infos, err := nzb_info.GetAll()
+	infos, err := getNZBInfos(ctx)
 	if err != nil {
 		return nil, err
 	}
