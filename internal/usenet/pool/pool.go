@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/MunifTanjim/stremthru/internal/config"
 	"github.com/MunifTanjim/stremthru/internal/logger"
 	"github.com/MunifTanjim/stremthru/internal/nntp"
@@ -28,6 +26,9 @@ const NZBHashContextKey contextKey = "nzb_hash"
 
 // maxConnectionFailuresPerProvider limits retries per provider before excluding it
 const maxConnectionFailuresPerProvider = 2
+
+// sharedSegmentFetchTimeout bounds a segment fetch, which runs detached from the request that started it
+const sharedSegmentFetchTimeout = 2 * time.Minute
 
 type ProviderConfig struct {
 	nntp.PoolConfig
@@ -61,13 +62,23 @@ type providerPool struct {
 	isBackup bool
 }
 
+// segmentFetch is one in-flight segment fetch shared by all concurrent requesters of that segment
+type segmentFetch struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int // guarded by Pool.fetchesMutex
+	data    *SegmentData
+	err     error
+}
+
 type Pool struct {
 	Log                  *logger.Logger
 	providers            []*providerPool
 	providersMutex       sync.RWMutex
 	requiredCapabilities []string
 	minConnections       int
-	fetchGroup           singleflight.Group
+	fetches              map[string]*segmentFetch
+	fetchesMutex         sync.Mutex
 	segmentCache         SegmentCache
 }
 
@@ -333,7 +344,7 @@ func (p *Pool) fetchSegment(ctx context.Context, segment *nzb.Segment, groups []
 		return &cachedData, nil
 	}
 
-	result, err, _ := p.fetchGroup.Do(messageId, func() (any, error) {
+	fetch := func(ctx context.Context) (*SegmentData, error) {
 		errs := []error{}
 		useBackup := false
 		priorities := p.getProviderPriorities(useBackup)
@@ -469,13 +480,55 @@ func (p *Pool) fetchSegment(ctx context.Context, segment *nzb.Segment, groups []
 			return nil, fmt.Errorf("%w: failed to fetch segment %d <%s> after retries: %s", ErrArticleNotFound, segment.Number, messageId, retryErr.Error())
 		}
 		return nil, fmt.Errorf("failed to fetch segment %d <%s> after retries: %w", segment.Number, messageId, retryErr)
-	})
-
-	if err != nil {
-		return nil, err
 	}
 
-	return result.(*SegmentData), nil
+	p.fetchesMutex.Lock()
+	f := p.fetches[messageId]
+	if f == nil {
+		// detached from the first requester's cancellation: other requesters may be waiting on this fetch
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedSegmentFetchTimeout)
+		f = &segmentFetch{done: make(chan struct{}), cancel: cancel}
+		if p.fetches == nil {
+			p.fetches = map[string]*segmentFetch{}
+		}
+		p.fetches[messageId] = f
+		go func() {
+			defer func() {
+				// a panic must not take the process down: it no longer runs on a request goroutine
+				if r := recover(); r != nil {
+					p.Log.Error("fetch segment - panic", "error", r, "segment_num", segment.Number, "message_id", messageId)
+					f.err = fmt.Errorf("failed to fetch segment %d <%s>: panic: %v", segment.Number, messageId, r)
+				}
+				p.fetchesMutex.Lock()
+				if p.fetches[messageId] == f {
+					delete(p.fetches, messageId)
+				}
+				p.fetchesMutex.Unlock()
+				cancel()
+				close(f.done)
+			}()
+			f.data, f.err = fetch(fetchCtx)
+		}()
+	}
+	f.waiters++
+	p.fetchesMutex.Unlock()
+
+	select {
+	case <-f.done:
+		return f.data, f.err
+	case <-ctx.Done():
+		p.fetchesMutex.Lock()
+		f.waiters--
+		if f.waiters == 0 {
+			// last requester left: stop the fetch, and let a later requester start a fresh one
+			if p.fetches[messageId] == f {
+				delete(p.fetches, messageId)
+			}
+			f.cancel()
+		}
+		p.fetchesMutex.Unlock()
+		return nil, ctx.Err()
+	}
 }
 
 func (p *Pool) Close() {
