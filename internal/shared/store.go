@@ -1,7 +1,6 @@
 package shared
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -145,18 +144,11 @@ type proxyLinkData struct {
 func CreateProxyLink(r *http.Request, link string, headers map[string]string, tunnelType config.TunnelType, expiresIn time.Duration, user, password string, shouldEncrypt bool, filename string) (string, error) {
 	var encodedToken string
 
-	if !shouldEncrypt && expiresIn == 0 {
-		blob, err := json.Marshal(proxyLinkData{
-			User:    user + ":" + password,
-			Value:   link,
-			Headers: headers,
-			TunT:    tunnelType,
-		})
-		if err != nil {
-			return "", err
-		}
-		encodedToken = "base64." + util.Base64EncodeByte(blob)
-	} else {
+	// legacy "base64." tokens carried user:password and never expired: always issue a bounded JWT
+	if expiresIn <= 0 || expiresIn > config.TokenMaxLifetime {
+		expiresIn = config.TokenMaxLifetime
+	}
+	{
 		linkBlob := link
 		if headers != nil {
 			for k, v := range headers {
@@ -190,9 +182,7 @@ func CreateProxyLink(r *http.Request, link string, headers map[string]string, tu
 				TunnelType: tunnelType,
 			},
 		}
-		if expiresIn != 0 {
-			claims.RegisteredClaims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(expiresIn))
-		}
+		claims.RegisteredClaims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(expiresIn))
 		token, err := core.CreateJWT(password, claims)
 		if err != nil {
 			return "", err
@@ -251,7 +241,7 @@ func GenerateStremThruLink(r *http.Request, ctx *storecontext.Context, link stri
 
 var proxyLinkTokenCache = func() cache.Cache[proxyLinkData] {
 	return cache.NewCache[proxyLinkData](&cache.CacheConfig{
-		Name:     "store:proxyLinkToken",
+		Name:     "store:proxyLinkToken:v2",
 		Lifetime: 30 * time.Minute,
 	})
 }()
@@ -269,27 +259,19 @@ func getUserCredsFromJWT(t *jwt.Token) (user, password string, err error) {
 }
 
 func UnwrapProxyLinkToken(encodedToken string) (user string, link string, headers map[string]string, tunnelType config.TunnelType, err error) {
+	if strings.HasPrefix(encodedToken, "base64.") {
+		// legacy format embeds the password and bypasses signature/expiry checks: no longer accepted
+		err := core.NewAPIError("unauthorized")
+		err.StatusCode = http.StatusUnauthorized
+		return "", "", nil, "", err
+	}
+
 	proxyLink := &proxyLinkData{}
 	if found := proxyLinkTokenCache.Get(encodedToken, proxyLink); found {
 		return proxyLink.User, proxyLink.Value, proxyLink.Headers, proxyLink.TunT, nil
 	}
 
-	if encodedBlob, ok := strings.CutPrefix(encodedToken, "base64."); ok {
-		blob, err := util.Base64DecodeToByte(encodedBlob)
-		if err != nil {
-			return "", "", nil, "", err
-		}
-		if err := json.Unmarshal(blob, proxyLink); err != nil {
-			return "", "", nil, "", err
-		}
-		user, pass, _ := strings.Cut(proxyLink.User, ":")
-		if pass == "" || pass != config.Auth.GetPassword(user) {
-			err := core.NewAPIError("unauthorized")
-			err.StatusCode = http.StatusUnauthorized
-			return "", "", nil, "", err
-		}
-		proxyLink.User = user
-	} else {
+	{
 		claims := &core.JWTClaims[proxyLinkTokenData]{}
 		password := ""
 		_, err = core.ParseJWT(func(t *jwt.Token) (any, error) {
@@ -308,17 +290,23 @@ func UnwrapProxyLinkToken(encodedToken string) (user string, link string, header
 			return "", "", nil, "", err
 		}
 
+		if claims.Data == nil {
+			rerr := core.NewAPIError("unauthorized")
+			rerr.StatusCode = http.StatusUnauthorized
+			return "", "", nil, "", rerr
+		}
+
 		var linkBlob string
 		if claims.Data.EncFormat == "base64" {
 			blob, err := util.Base64Decode(claims.Data.EncLink)
 			if err != nil {
-				return "", "", nil, "", err
+				return "", "", nil, "", core.NewMalformedTokenError(err)
 			}
 			linkBlob = blob
 		} else {
 			blob, err := core.Decrypt(password, claims.Data.EncLink)
 			if err != nil {
-				return "", "", nil, "", err
+				return "", "", nil, "", core.NewMalformedTokenError(err)
 			}
 			linkBlob = blob
 		}
