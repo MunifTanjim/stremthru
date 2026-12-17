@@ -187,6 +187,13 @@ func listMagnets(ctx *storecontext.Context, r *http.Request) (*store.ListMagnets
 		Offset:   offset,
 		ClientIP: ctx.ClientIP,
 	}
+	if v := queryParams.Get("bypass_cache"); v != "" {
+		bypassCache, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, shared.ErrorBadRequest(r, "invalid bypass_cache")
+		}
+		params.BypassCache = &bypassCache
+	}
 	params.APIKey = ctx.StoreAuthToken
 	data, err := ctx.Store.ListMagnets(params)
 

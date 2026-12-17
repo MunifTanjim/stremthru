@@ -309,9 +309,10 @@ type ListMagnetsData struct {
 
 type ListMagnetsParams struct {
 	Ctx
-	Limit    int // min 1, max 500, default 100
-	Offset   int // default 0
-	ClientIP string
+	Limit       int // min 1, max 500, default 100
+	Offset      int // default 0
+	ClientIP    string
+	BypassCache *bool // default: store specific
 }
 
 type RemoveMagnetData struct {
