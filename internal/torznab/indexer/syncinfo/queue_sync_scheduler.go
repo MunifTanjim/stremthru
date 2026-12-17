@@ -24,7 +24,7 @@ var _ = job.NewScheduler(&job.SchedulerConfig[JobData]{
 	Executor: func(j *job.Scheduler[JobData]) error {
 		log := j.Logger()
 
-		indexers, err := torznab_indexer.GetAllEnabled()
+		indexers, err := torznab_indexer.GetAllSearching()
 		if err != nil {
 			log.Error("failed to get indexers", "error", err)
 			return err
@@ -48,6 +48,7 @@ var _ = job.NewScheduler(&job.SchedulerConfig[JobData]{
 		}
 
 		j.JobQueue().Process(func(item JobData) error {
+			_, fromFeed := feedSIds.LoadAndDelete(item.SId)
 			meta, nsid, err := znabsearch.GetQueryMeta(log, item.SId)
 			if err != nil {
 				log.Error("failed to get query metadata", "error", err, "sid", item.SId)
@@ -58,10 +59,33 @@ var _ = job.NewScheduler(&job.SchedulerConfig[JobData]{
 				return nil
 			}
 
+			// The normalized identifier is an IMDb ID for most Stremio requests.
+			// Resolve its anime classification once only when an anime-only indexer
+			// is enabled; retain the original IMDb ID for query construction.
+			isAnime := nsid.IsAnime
+			if !isAnime {
+				for i := range indexers {
+					if !indexers[i].OnlyAnime {
+						continue
+					}
+					isAnime, err = classifyAnimeIMDb(nsid.Id, meta.Titles, meta.Season, meta.Ep)
+					if err != nil {
+						// A broken MatchLab request must not block non-anime indexers.
+						log.Warn("failed to classify IMDb anime; skipping anime-only indexers", "error", err, "sid", item.SId)
+						isAnime = false
+					}
+					break
+				}
+			}
+
 			for i := range indexers {
 				indexer := &indexers[i]
 
-				if indexer.OnlyAnime && !nsid.IsAnime {
+				if indexer.OnlyAnime && !isAnime {
+					continue
+				}
+				// Feed-only indexers take no request work.
+				if indexer.IsFeedOnly() && !fromFeed {
 					continue
 				}
 

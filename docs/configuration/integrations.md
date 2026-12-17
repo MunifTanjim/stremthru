@@ -54,6 +54,46 @@ Stale time for Letterboxd list data.
 STREMTHRU_INTEGRATION_LETTERBOXD_LIST_STALE_TIME=24h
 ```
 
+## MatchLab
+
+See [MatchLab Integration](/integrations/matchlab).
+
+### `STREMTHRU_INTEGRATION_MATCHLAB_URL`
+
+Base URL of a MatchLab server. When set, MatchLab replaces the built-in torrent parser and IMDb/AniDB matchers. Do not include `/match`, `/parse` or credentials. `MATCHLAB_URL` is accepted as an alias.
+
+- **Default:** empty (disabled)
+
+**Example:**
+
+```sh
+STREMTHRU_INTEGRATION_MATCHLAB_URL=http://matchlab:8765
+```
+
+### `STREMTHRU_INTEGRATION_MATCHLAB_TIMEOUT`
+
+Timeout for a single MatchLab request.
+
+- **Default:** `10s`
+
+**Example:**
+
+```sh
+STREMTHRU_INTEGRATION_MATCHLAB_TIMEOUT=10s
+```
+
+### `STREMTHRU_INTEGRATION_MATCHLAB_CONCURRENCY`
+
+Maximum simultaneous MatchLab requests.
+
+- **Default:** `8`
+
+**Example:**
+
+```sh
+STREMTHRU_INTEGRATION_MATCHLAB_CONCURRENCY=8
+```
+
 ## MDBList
 
 ### `STREMTHRU_INTEGRATION_MDBLIST_LIST_STALE_TIME`

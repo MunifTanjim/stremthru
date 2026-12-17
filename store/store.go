@@ -211,6 +211,9 @@ type CheckMagnetParams struct {
 	SId              string
 	LocalOnly        bool
 	IsTrustedRequest bool
+	// StatusOnly allows cached items to be returned without their files when
+	// the caller only needs the cached/uncached status.
+	StatusOnly bool
 }
 
 type CheckMagnetDataItem struct {

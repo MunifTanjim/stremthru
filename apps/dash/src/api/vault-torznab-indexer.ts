@@ -5,14 +5,24 @@ import { api } from "@/lib/api";
 export type TorznabIndexer = {
   created_at: string;
   disabled: boolean;
+  feed_only: boolean;
   id: number;
   name: string;
   only_anime: boolean;
   rate_limit_config_id: null | string;
+  scrape_feed: boolean;
   search_mode: TorznabIndexerSearchMode;
+  settings: TorznabIndexerSettings;
   type: TorznabIndexerType;
   updated_at: string;
   url: string;
+};
+
+export type TorznabIndexerSettings = {
+  auto_pages?: boolean;
+  limit?: number;
+  max_pages?: number;
+  pagination?: boolean;
 };
 
 type CreateTorznabIndexerParams = {
@@ -20,7 +30,9 @@ type CreateTorznabIndexerParams = {
   name: string;
   only_anime?: boolean;
   rate_limit_config_id: null | string;
+  scrape_feed?: boolean;
   search_mode?: TorznabIndexerSearchMode;
+  settings?: TorznabIndexerSettings;
   type?: TorznabIndexerType;
   url: string;
 };
@@ -33,7 +45,9 @@ type UpdateTorznabIndexerParams = {
   name?: string;
   only_anime?: boolean;
   rate_limit_config_id: null | string;
+  scrape_feed?: boolean;
   search_mode?: TorznabIndexerSearchMode;
+  settings?: TorznabIndexerSettings;
 };
 
 export function useTorznabIndexerMutation() {

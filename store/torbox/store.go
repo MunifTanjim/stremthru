@@ -129,7 +129,7 @@ func (c *StoreClient) CheckMagnet(params *store.CheckMagnetParams) (*store.Check
 
 	foundItemByHash := map[string]store.CheckMagnetDataItem{}
 
-	if data, err := buddy.CheckMagnet(c, hashes, params.GetAPIKey(c.client.apiKey), params.ClientIP, params.SId, false); err != nil {
+	if data, err := buddy.CheckMagnet(c, hashes, params.GetAPIKey(c.client.apiKey), params.ClientIP, params.SId, false, params.StatusOnly); err != nil {
 		return nil, err
 	} else {
 		for _, item := range data.Items {
@@ -177,6 +177,10 @@ func (c *StoreClient) CheckMagnet(params *store.CheckMagnetParams) (*store.Check
 		Items: []store.CheckMagnetDataItem{},
 	}
 	tInfos := []buddy.TorrentInfoInput{}
+	// Record the answer for every checked hash, uncached ones included.
+	// Without it, uncached torrents never reach the magnet cache and every
+	// request asks TorBox about them again.
+	checked := map[string]bool{}
 	for _, hash := range hashes {
 		if item, ok := foundItemByHash[hash]; ok {
 			data.Items = append(data.Items, item)
@@ -216,10 +220,11 @@ func (c *StoreClient) CheckMagnet(params *store.CheckMagnetParams) (*store.Check
 				})
 			}
 		}
+		checked[hash] = item.Status == store.MagnetStatusCached
 		tInfos = append(tInfos, tInfo)
 		data.Items = append(data.Items, item)
 	}
-	go buddy.BulkTrackMagnet(c, tInfos, nil, "", params.GetAPIKey(c.client.apiKey))
+	go buddy.BulkTrackMagnet(c, tInfos, checked, "", params.GetAPIKey(c.client.apiKey))
 	return data, nil
 }
 

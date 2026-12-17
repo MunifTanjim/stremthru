@@ -18,6 +18,7 @@ import (
 	"github.com/MunifTanjim/stremthru/core"
 	"github.com/MunifTanjim/stremthru/internal/anime"
 	"github.com/MunifTanjim/stremthru/internal/cache"
+	"github.com/MunifTanjim/stremthru/internal/config"
 	"github.com/MunifTanjim/stremthru/internal/db"
 	"github.com/MunifTanjim/stremthru/internal/torrent_stream/media_info"
 	"github.com/MunifTanjim/stremthru/internal/util"
@@ -249,7 +250,7 @@ func cleanupFilesWithNameAsPath(hash string, files Files) {
 			continue
 		}
 
-		if f.SId != "" && f.SId != "*" {
+		if !config.Integration.MatchLab.IsEnabled() && f.SId != "" && f.SId != "*" {
 			if _, err := db.Exec(
 				fmt.Sprintf(
 					`UPDATE %s SET %s = ? WHERE %s = ? AND %s LIKE '%%/%s' AND %s IN ('','*')`,
@@ -268,7 +269,7 @@ func cleanupFilesWithNameAsPath(hash string, files Files) {
 			}
 		}
 
-		if f.ASId != "" {
+		if !config.Integration.MatchLab.IsEnabled() && f.ASId != "" {
 			if _, err := db.Exec(
 				fmt.Sprintf(
 					`UPDATE %s SET %s = ? WHERE %s = ? AND %s LIKE '%%/%s' AND %s = ''`,
@@ -292,7 +293,7 @@ func cleanupFilesWithNameAsPath(hash string, files Files) {
 		log.Error("failed to cleanup files with name as path", "error", err, "hash", hash)
 	} else {
 		log.Debug("cleaned up files with name as path", "hash", hash)
-		filesByHashCache.Remove(hash)
+		filesByHashCache.Remove(filesByHashCacheKey(hash))
 	}
 }
 
@@ -347,12 +348,45 @@ func getAnimeFileForMAL(hash string, asid string) (*File, error) {
 }
 
 var query_get_file = fmt.Sprintf(
-	"SELECT %s, %s, %s FROM %s WHERE %s = ? AND %s = ?",
+	"SELECT %s, %s, %s FROM %s WHERE %s = ? AND %s = ? ORDER BY %s",
 	Column.Path, Column.Idx, Column.Size,
 	TableName,
 	Column.Hash,
 	Column.SId,
+	Column.Idx,
 )
+
+// IsLargerVideoThan reports whether f should be preferred over current for
+// the same stream ID: a larger file wins (a sample is smaller than the
+// episode it samples), and the lower index breaks a tie deterministically.
+func (f File) IsLargerVideoThan(current *File) bool {
+	if current == nil {
+		return true
+	}
+	if f.Size != current.Size {
+		return f.Size > current.Size
+	}
+	return f.Idx < current.Idx
+}
+
+// LargestMatchingVideo returns the largest video file whose SID or ASID is
+// one of ids. Torrents often carry sample files mapped to the same episode;
+// the largest file is the episode itself.
+func LargestMatchingVideo(files []File, ids ...string) *File {
+	var best *File
+	for i := range files {
+		f := &files[i]
+		if !f.IsVideo() || !slices.ContainsFunc(ids, func(id string) bool {
+			return id != "" && (f.SId == id || f.ASId == id)
+		}) {
+			continue
+		}
+		if f.IsLargerVideoThan(best) {
+			best = f
+		}
+	}
+	return best
+}
 
 func GetFile(hash string, sid string) (*File, error) {
 	if strings.HasPrefix(sid, "kitsu:") {
@@ -361,17 +395,50 @@ func GetFile(hash string, sid string) (*File, error) {
 	if strings.HasPrefix(sid, "mal:") {
 		return getAnimeFileForMAL(hash, sid)
 	}
-	row := db.QueryRow(query_get_file, hash, sid)
-	var file File
-	if err := row.Scan(&file.Path, &file.Idx, &file.Size); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
+	rows, err := db.Query(query_get_file, hash, sid)
+	if err != nil {
 		return nil, err
 	}
-	file.Normalize()
-	return &file, nil
+	defer rows.Close()
+	// Playback must pick the same file the stream list showed: the largest
+	// video for this SID, not an arbitrary row (often a sample).
+	var first *File
+	var best *File
+	for rows.Next() {
+		var file File
+		if err := rows.Scan(&file.Path, &file.Idx, &file.Size); err != nil {
+			return nil, err
+		}
+		file.Normalize()
+		if first == nil {
+			first = &file
+		}
+		if file.IsVideo() && file.IsLargerVideoThan(best) {
+			best = &file
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if best != nil {
+		return best, nil
+	}
+	return first, nil
 }
+
+// InvalidateFilesByHash prevents stale SID/ASID data after an external
+// mapper updates torrent_stream directly in an atomic database transaction.
+func InvalidateFilesByHash(hash string) { filesByHashCache.Remove(filesByHashCacheKey(hash)) }
+
+// Change the cache keyspace after a bulk identity reset instead of scanning
+// potentially hundreds of thousands of cached torrent file lists.
+var filesByHashCacheGeneration atomic.Uint64
+
+func filesByHashCacheKey(hash string) string {
+	return strconv.FormatUint(filesByHashCacheGeneration.Load(), 10) + ":" + hash
+}
+
+func InvalidateAllFiles() { filesByHashCacheGeneration.Add(1) }
 
 var filesByHashCache = cache.NewCache[Files](&cache.CacheConfig{
 	Name:     "torrent_stream:files_by_hash",
@@ -396,7 +463,7 @@ func GetFilesByHashes(hashes []string) (map[string]Files, error) {
 	var missedHashes []string
 	for _, hash := range hashes {
 		var cached Files
-		if filesByHashCache.Get(hash, &cached) {
+		if filesByHashCache.Get(filesByHashCacheKey(hash), &cached) {
 			readCacheHitCount.Add(1)
 			byHash[hash] = cached
 		} else {
@@ -424,7 +491,7 @@ func GetFilesByHashes(hashes []string) (map[string]Files, error) {
 		if err := rows.Scan(&hash, &files); err != nil {
 			return nil, err
 		}
-		filesByHashCache.Add(hash, files)
+		filesByHashCache.Add(filesByHashCacheKey(hash), files)
 		byHash[hash] = files
 	}
 
@@ -432,6 +499,137 @@ func GetFilesByHashes(hashes []string) (map[string]Files, error) {
 		return nil, err
 	}
 	return byHash, nil
+}
+
+// GetMatchingFilesByHashes fetches only previously matched files for this
+// stream. Avoid JSON-aggregating the complete file list of every season pack.
+func GetMatchingFilesByHashes(hashes []string, streamId string) (map[string]File, error) {
+	result := make(map[string]File)
+	if len(hashes) == 0 || streamId == "" {
+		return result, nil
+	}
+	for chunk := range slices.Chunk(hashes, 400) {
+		cond, args := db.InStringValues(chunk)
+		args = append(args, streamId, streamId)
+		rows, err := db.Query(
+			"SELECT h, p, i, s, sid, asid, src, vhash, mi FROM "+TableName+
+				" WHERE h "+cond+" AND (sid = ? OR asid = ?) ORDER BY h, i", args...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var hash string
+			var file File
+			var mi db.JSONB[media_info.MediaInfo]
+			if err := rows.Scan(&hash, &file.Path, &file.Idx, &file.Size, &file.SId, &file.ASId, &file.Source, &file.VideoHash, &mi); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			file.Normalize()
+			if !file.IsVideo() {
+				continue
+			}
+			// Sample files are often mapped to the same episode: keep the
+			// largest video per torrent, not the first by index.
+			if current, exists := result[hash]; exists && !file.IsLargerVideoThan(&current) {
+				continue
+			}
+			if !mi.Null {
+				file.MediaInfo = &mi.Data
+			}
+			result[hash] = file
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return result, nil
+}
+
+// GetHashesWithFiles checks file presence without reading their paths or
+// parsing their filenames in the request path.
+func GetHashesWithFiles(hashes []string) (map[string]bool, error) {
+	result := make(map[string]bool)
+	for chunk := range slices.Chunk(hashes, 400) {
+		cond, args := db.InStringValues(chunk)
+		rows, err := db.Query("SELECT DISTINCT h FROM "+TableName+" WHERE h "+cond, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var hash string
+			if err := rows.Scan(&hash); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			result[hash] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return result, nil
+}
+
+// GetHashesWithSId reports which torrents have a file mapped to sid, or the
+// "*" wildcard, without reading their file lists.
+//
+// The sid lookup goes through the sid index and reads only the files of that
+// episode. Only torrents without such a file are then checked for "*": that
+// check reads every file row of a torrent, which for large season packs costs
+// thousands of random reads, so it must not run for torrents already found.
+func GetHashesWithSId(hashes []string, sid string) (map[string]bool, error) {
+	result, err := distinctHashes(hashes, "sid = ?", sid)
+	if err != nil {
+		return nil, err
+	}
+	rest := make([]string, 0, len(hashes))
+	for _, hash := range hashes {
+		if !result[hash] {
+			rest = append(rest, hash)
+		}
+	}
+	wildcard, err := distinctHashes(rest, "sid = '*'")
+	if err != nil {
+		return nil, err
+	}
+	for hash := range wildcard {
+		result[hash] = true
+	}
+	return result, nil
+}
+
+// distinctHashes returns the hashes, among the given ones, that have a file
+// row matching cond.
+func distinctHashes(hashes []string, cond string, condArgs ...any) (map[string]bool, error) {
+	result := make(map[string]bool)
+	for chunk := range slices.Chunk(hashes, 400) {
+		in, args := db.InStringValues(chunk)
+		args = append(args, condArgs...)
+		rows, err := db.Query("SELECT DISTINCT h FROM "+TableName+" WHERE h "+in+" AND "+cond, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var hash string
+			if err := rows.Scan(&hash); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			result[hash] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return result, nil
 }
 
 func TrackFiles(storeCode store.StoreCode, filesByHash map[string]Files) {
@@ -459,6 +657,16 @@ func TrackFiles(storeCode store.StoreCode, filesByHash map[string]Files) {
 type InsertData struct {
 	Hash string
 	File
+}
+
+// Imported file identities may come from an indexer, a debrid provider or
+// another Stremio addon. Only the MatchLab mapping transaction may own these
+// columns while the external matcher is configured.
+func normalizeImportedStreamIdentity(item *InsertData, matchLabEnabled bool) {
+	if matchLabEnabled {
+		item.SId = ""
+		item.ASId = ""
+	}
 }
 
 var record_streams_query_before_values = fmt.Sprintf(
@@ -578,6 +786,52 @@ func GetWriteCacheStats() (hit int64, miss int64) {
 	return writeCacheHitCount.Load(), writeCacheMissCount.Load()
 }
 
+// recordChunk writes one chunk and returns the hashes whose files it actually
+// inserted or changed. The ON CONFLICT ... WHERE guard skips identical rows,
+// and RETURNING reports only the rows written. With MatchLab, only those
+// torrents go back to the mapping queue, in the same transaction: seeing an
+// unchanged torrent again (a feed scrape, a search, a debrid check, or after
+// the in-memory write cache expired or the process restarted) must not remap
+// it. A dashboard reset still remaps every torrent.
+func recordChunk(query string, args []any) (map[string]struct{}, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(query+" RETURNING "+Column.Hash, args...)
+	if err != nil {
+		return nil, err
+	}
+	changed := map[string]struct{}{}
+	for rows.Next() {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		changed[hash] = struct{}{}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if config.Integration.MatchLab.IsEnabled() && len(changed) > 0 {
+		hashes := make([]string, 0, len(changed))
+		for hash := range changed {
+			hashes = append(hashes, hash)
+		}
+		cond, condArgs := db.InStringValues(hashes)
+		if _, err := tx.Exec("UPDATE torrent_info SET matchlab_mapped_at = NULL, matchlab_retry_at = NULL, matchlab_retry_count = 0, "+
+			"matchlab_file_revision = matchlab_file_revision + 1 WHERE hash "+cond, condArgs...); err != nil {
+			return nil, err
+		}
+	}
+	return changed, tx.Commit()
+}
+
 func Record(items []InsertData, discardIdx bool) error {
 	if len(items) == 0 {
 		return nil
@@ -592,6 +846,7 @@ func Record(items []InsertData, discardIdx bool) error {
 		args := make([]any, 0, count*9)
 		for i := range cItems {
 			item := &cItems[i]
+			normalizeImportedStreamIdentity(item, config.Integration.MatchLab.IsEnabled())
 			if !strings.HasPrefix(item.Path, "/") || item.Source == "mfn" {
 				count--
 				continue
@@ -643,20 +898,19 @@ func Record(items []InsertData, discardIdx bool) error {
 		if count == 0 {
 			continue
 		}
-		_, err := db.Exec(get_record_query(count), args...)
+		changed, err := recordChunk(get_record_query(count), args)
 		if err != nil {
 			log.Error("failed partially to record", "error", err)
 			errs = append(errs, err)
 		} else {
-			log.Debug("recorded torrent stream", "count", count)
-			invalidatedHashes := util.NewSet[string]()
+			log.Debug("recorded torrent stream", "count", count, "changed_torrents", len(changed))
 			for key, data := range recordDataByKey {
 				prevRecordCache.Add(prevRecordCacheKey(key), data)
-				hash, _, _ := strings.Cut(key, ":")
-				if !invalidatedHashes.Has(hash) {
-					filesByHashCache.Remove(hash)
-					invalidatedHashes.Add(hash)
-				}
+			}
+			// Unchanged rows are untouched in the database, so their cached
+			// file lists stay valid.
+			for hash := range changed {
+				filesByHashCache.Remove(filesByHashCacheKey(hash))
 			}
 		}
 	}
@@ -694,7 +948,7 @@ var query_set_media_info = fmt.Sprintf(
 func SetMediaInfo(hash, path string, mediaInfo *media_info.MediaInfo) error {
 	_, err := db.Exec(query_set_media_info, JSONBMediaInfo(mediaInfo), hash, path)
 	if err == nil {
-		filesByHashCache.Remove(hash)
+		filesByHashCache.Remove(filesByHashCacheKey(hash))
 	}
 	return err
 }
@@ -710,6 +964,11 @@ var tag_strem_id_query = fmt.Sprintf(
 )
 
 func TagStremId(hash string, filepath string, sid string) {
+	if config.Integration.MatchLab.IsEnabled() {
+		// Do not persist request-derived IDs over an authoritative
+		// MatchLab no-match or independent file identity.
+		return
+	}
 	if filepath == "" {
 		return
 	}
@@ -721,7 +980,7 @@ func TagStremId(hash string, filepath string, sid string) {
 		log.Error("failed to tag strem id", "error", err, "hash", hash, "fpath", filepath, "sid", sid)
 	} else {
 		log.Debug("tagged strem id", "hash", hash, "fpath", filepath, "sid", sid)
-		filesByHashCache.Remove(hash)
+		filesByHashCache.Remove(filesByHashCacheKey(hash))
 	}
 }
 
@@ -737,6 +996,10 @@ var query_tag_anime_strem_id = fmt.Sprintf(
 )
 
 func TagAnimeStremId(hash string, filepath string, sid string) {
+	if config.Integration.MatchLab.IsEnabled() {
+		// MatchLab supplies verified AniDB coordinates for each file.
+		return
+	}
 	if filepath == "" {
 		return
 	}
@@ -763,7 +1026,7 @@ func TagAnimeStremId(hash string, filepath string, sid string) {
 		log.Error("failed to tag anime strem id", "error", err, "hash", hash, "fpath", filepath, "asid", asid, "strem_id", sid)
 	} else {
 		log.Debug("tagged anime strem id", "hash", hash, "fpath", filepath, "asid", asid, "strem_id", sid)
-		filesByHashCache.Remove(hash)
+		filesByHashCache.Remove(filesByHashCacheKey(hash))
 	}
 }
 

@@ -14,20 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func setupTestDB(t *testing.T) {
-	t.Helper()
-
-	sqlDB, err := sql.Open("sqlite3", ":memory:")
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-
-	goose.SetLogger(goose.NopLogger())
-	require.NoError(t, goose.SetDialect("sqlite"))
-	require.NoError(t, goose.Up(sqlDB, "../../migrations/sqlite"))
-
-	db.SetForTesting(sqlDB, t.Cleanup)
-}
-
 const testStore = store.StoreCodeRealDebrid
 
 // Default stale time: cached 24h, uncached 8h.

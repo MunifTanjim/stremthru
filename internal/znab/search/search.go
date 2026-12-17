@@ -30,6 +30,9 @@ type QueryMeta struct {
 	Titles     []string
 	Year       int
 	Season, Ep int
+	// IsSeries is true for an IMDb series even without a season, so a
+	// title-level id searches the whole series (all seasons and episodes).
+	IsSeries bool
 }
 
 func GetQueryMeta(log *logger.Logger, sid string) (*QueryMeta, *torrent_stream.NormalizedStremId, error) {
@@ -79,6 +82,27 @@ func GetQueryMeta(log *logger.Logger, sid string) (*QueryMeta, *torrent_stream.N
 			} else {
 				log.Warn("AniDB episode map not found", "anidb_id", nsid.Id, "episode", aniEp)
 			}
+		} else {
+			// A title-level AniDB id ("anidb:17617", as the feed scraper
+			// queues) searches the whole work by its titles.
+			titles, err := anidb.GetTitlesByIds([]string{nsid.Id})
+			if err != nil {
+				log.Error("failed to get AniDB titles", "error", err, "anidb_id", nsid.Id)
+				return nil, nsid, err
+			}
+			meta.IsSeries = true
+			seenTitle := util.NewSet[string]()
+			for i := range titles {
+				normalizedTitle := normalizeAnimeTitle(titles[i].Value)
+				if seenTitle.Has(normalizedTitle) {
+					continue
+				}
+				seenTitle.Add(normalizedTitle)
+				meta.Titles = append(meta.Titles, normalizedTitle)
+			}
+			if len(meta.Titles) == 0 {
+				log.Warn("AniDB title not found", "anidb_id", nsid.Id)
+			}
 		}
 	} else {
 		it, err := imdb_title.Get(nsid.Id)
@@ -97,6 +121,7 @@ func GetQueryMeta(log *logger.Logger, sid string) (*QueryMeta, *torrent_stream.N
 		if it.Year > 0 {
 			meta.Year = it.Year
 		}
+		meta.IsSeries = imdb_title.IMDBTitleType(it.Type).IsShow()
 		if nsid.IsSeries() {
 			meta.Season = util.SafeParseInt(nsid.Season, 0)
 			meta.Ep = util.SafeParseInt(nsid.Episode, 0)
@@ -122,11 +147,15 @@ func BuildQueriesForTorznab(client tznc.Indexer, conf QueryBuilderConfig) (map[s
 	if searchMode == "" {
 		searchMode = "auto"
 	}
+	// A series id without a season searches the whole series: no season,
+	// episode or first-air year narrows it (most results).
+	series := nsid.IsSeries() || meta.IsSeries
+	wholeSeries := series && nsid.Season == "" && nsid.Episode == ""
 
 	queriesBySid := map[string][]IndexerQuery{}
 
 	query, err := client.NewSearchQuery(func(caps znab.Caps) znab.Function {
-		if nsid.IsSeries() && caps.SupportsFunction(znab.FunctionSearchTV) {
+		if series && caps.SupportsFunction(znab.FunctionSearchTV) {
 			return znab.FunctionSearchTV
 		}
 		if caps.SupportsFunction(znab.FunctionSearchMovie) {
@@ -142,9 +171,9 @@ func BuildQueriesForTorznab(client tznc.Indexer, conf QueryBuilderConfig) (map[s
 	if searchMode != "query" && !nsid.IsAnime && query.IsSupported(znab.SearchParamIMDBId) {
 		query.Set(znab.SearchParamIMDBId, nsid.Id)
 		sid := nsid.ToClean()
-		isExact := !nsid.IsSeries()
+		isExact := !series
 
-		if nsid.IsSeries() {
+		if series {
 			if query.IsSupported(znab.SearchParamSeason) && nsid.Season != "" {
 				query.Set(znab.SearchParamSeason, nsid.Season)
 				if query.IsSupported(znab.SearchParamEp) && nsid.Episode != "" {
@@ -164,7 +193,7 @@ func BuildQueriesForTorznab(client tznc.Indexer, conf QueryBuilderConfig) (map[s
 	} else {
 		query.SetT(znab.FunctionSearch)
 		supportsYear := query.IsSupported(znab.SearchParamYear)
-		if supportsYear && meta.Year != 0 {
+		if supportsYear && meta.Year != 0 && !wholeSeries {
 			query.Set(znab.SearchParamYear, strconv.Itoa(meta.Year))
 		}
 
@@ -172,7 +201,7 @@ func BuildQueriesForTorznab(client tznc.Indexer, conf QueryBuilderConfig) (map[s
 			var q strings.Builder
 			q.WriteString(title)
 
-			if nsid.IsSeries() {
+			if series {
 				sid := nsid.ToClean()
 				queriesBySid[sid] = append(queriesBySid[sid], IndexerQuery{
 					Query: query.Clone().Set(znab.SearchParamQ, q.String()).Values(),

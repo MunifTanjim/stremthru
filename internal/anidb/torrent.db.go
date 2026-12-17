@@ -179,8 +179,11 @@ var query_list_mappings_by_anidb_id_order_limit = fmt.Sprintf(
 	TorrentColumn.UAt, TorrentColumn.Hash,
 )
 
+// A torrent has several anidb_torrent rows (one per AniDB ID, season type and
+// season), so the cursor torrent's time is aggregated: a scalar subquery must
+// return one row on PostgreSQL.
 var query_list_mappings_by_anidb_id_with_cursor = fmt.Sprintf(
-	" AND (at.%s < (SELECT %s FROM %s WHERE %s = ?) OR (at.%s = (SELECT %s FROM %s WHERE %s = ?) AND at.%s > ?))",
+	" AND (at.%s < (SELECT MIN(%s) FROM %s WHERE %s = ?) OR (at.%s = (SELECT MIN(%s) FROM %s WHERE %s = ?) AND at.%s > ?))",
 	TorrentColumn.UAt, TorrentColumn.UAt, TorrentTableName, TorrentColumn.Hash,
 	TorrentColumn.UAt, TorrentColumn.UAt, TorrentTableName, TorrentColumn.Hash, TorrentColumn.Hash,
 )
@@ -330,7 +333,7 @@ func GetMappingsByHashes(hashes []string, cursor string, limit int, includeMappe
 
 		if cursor != "" {
 			query += fmt.Sprintf(
-				" WHERE (uat < (SELECT %s FROM %s WHERE %s = ?) OR (uat = (SELECT %s FROM %s WHERE %s = ?) AND hash > ?))",
+				" WHERE (uat < (SELECT MIN(%s) FROM %s WHERE %s = ?) OR (uat = (SELECT MIN(%s) FROM %s WHERE %s = ?) AND hash > ?))",
 				TorrentColumn.UAt, TorrentTableName, TorrentColumn.Hash,
 				TorrentColumn.UAt, TorrentTableName, TorrentColumn.Hash,
 			)
@@ -375,7 +378,7 @@ func GetMappingsByHashes(hashes []string, cursor string, limit int, includeMappe
 
 		if cursor != "" {
 			query += fmt.Sprintf(
-				" AND (COALESCE(at.%s, ts.uat, ti.created_at) < (SELECT COALESCE(at2.%s, ti2.created_at) FROM torrent_info ti2 LEFT JOIN %s at2 ON at2.%s = ti2.hash WHERE ti2.hash = ?) OR (COALESCE(at.%s, ts.uat, ti.created_at) = (SELECT COALESCE(at2.%s, ti2.created_at) FROM torrent_info ti2 LEFT JOIN %s at2 ON at2.%s = ti2.hash WHERE ti2.hash = ?) AND ti.hash > ?))",
+				" AND (COALESCE(at.%s, ts.uat, ti.created_at) < (SELECT MIN(COALESCE(at2.%s, ti2.created_at)) FROM torrent_info ti2 LEFT JOIN %s at2 ON at2.%s = ti2.hash WHERE ti2.hash = ?) OR (COALESCE(at.%s, ts.uat, ti.created_at) = (SELECT MIN(COALESCE(at2.%s, ti2.created_at)) FROM torrent_info ti2 LEFT JOIN %s at2 ON at2.%s = ti2.hash WHERE ti2.hash = ?) AND ti.hash > ?))",
 				TorrentColumn.UAt, TorrentColumn.UAt, TorrentTableName, TorrentColumn.Hash,
 				TorrentColumn.UAt, TorrentColumn.UAt, TorrentTableName, TorrentColumn.Hash,
 			)

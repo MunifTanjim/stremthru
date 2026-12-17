@@ -27,8 +27,10 @@ type torzFileCached struct {
 	Files      []torrent_stream.File
 }
 
+// A torrent's hash and files never change, so entries can live long: the
+// feed scraper sees the same releases every 10 minutes for days.
 var torzFileCache = cache.NewCache[torzFileCached](&cache.CacheConfig{
-	Lifetime: 6 * time.Hour,
+	Lifetime: 7 * 24 * time.Hour,
 	Name:     "torznab:indexer:file",
 	MaxSize:  5120,
 })
@@ -55,6 +57,16 @@ func (t *Torz) HasMissingData() bool {
 	return t.Hash == "" || t.MagnetLink == ""
 }
 
+// torzFileCacheKey prefers the release GUID: Prowlarr and Jackett put a
+// value in the download link that changes on every request, so the link
+// alone never hits the cache.
+func (t *Torz) torzFileCacheKey() string {
+	if t.GUID != "" {
+		return "guid:" + util.MD5Hash(t.Indexer+"\x00"+t.GUID)
+	}
+	return t.SourceLink
+}
+
 func (t *Torz) EnsureMagnet(ctx context.Context) error {
 	if !t.HasMissingData() {
 		return nil
@@ -65,7 +77,7 @@ func (t *Torz) EnsureMagnet(ctx context.Context) error {
 	}
 
 	cachedTorz := torzFileCached{}
-	if torzFileCache.Get(t.SourceLink, &cachedTorz) {
+	if torzFileCache.Get(t.torzFileCacheKey(), &cachedTorz) {
 		t.Hash = cachedTorz.Hash
 		t.MagnetLink = cachedTorz.MagnetLink
 		if cachedTorz.Private {
@@ -101,7 +113,7 @@ func (t *Torz) EnsureMagnet(ctx context.Context) error {
 
 		cachedTorz.Hash = t.Hash
 		cachedTorz.MagnetLink = t.MagnetLink
-		torzFileCache.Add(t.SourceLink, cachedTorz)
+		torzFileCache.Add(t.torzFileCacheKey(), cachedTorz)
 		return nil
 	}
 
@@ -142,7 +154,7 @@ func (t *Torz) EnsureMagnet(ctx context.Context) error {
 	cachedTorz.MagnetLink = t.MagnetLink
 	cachedTorz.Private = t.Private
 	cachedTorz.Files = t.Files
-	torzFileCache.Add(t.SourceLink, cachedTorz)
+	torzFileCache.Add(t.torzFileCacheKey(), cachedTorz)
 
 	return nil
 }

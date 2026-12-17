@@ -13,6 +13,7 @@ import (
 	"github.com/MunifTanjim/stremthru/internal/imdb_title"
 	"github.com/MunifTanjim/stremthru/internal/job"
 	"github.com/MunifTanjim/stremthru/internal/job_log"
+	"github.com/MunifTanjim/stremthru/internal/matchlab"
 	"github.com/MunifTanjim/stremthru/internal/shared"
 	"github.com/MunifTanjim/stremthru/internal/util"
 	"github.com/MunifTanjim/stremthru/internal/worker"
@@ -307,6 +308,45 @@ func handleWorkerProgress(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The MatchLab reset is asynchronous because updating torrent_info across a
+// large library can exceed proxy timeouts. It never clears stream identities.
+// GET returns durable status across dashboard reloads or instances.
+func handleResetMatchLabWorker(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("id") != "map-imdb-torrent" || !matchlab.Enabled() {
+		ErrorBadRequest(r).WithMessage("MatchLab worker is not enabled").Send(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		status, err := worker.GetMatchLabResetStatus()
+		if err != nil {
+			SendError(w, r, err)
+			return
+		}
+		SendData(w, r, http.StatusOK, status)
+	case http.MethodPost:
+		var request struct {
+			IncludeParsing bool `json:"include_parsing"`
+		}
+		if err := ReadRequestBodyJSON(r, &request); err != nil {
+			SendError(w, r, err)
+			return
+		}
+		status, err := worker.StartMatchLabReset(request.IncludeParsing)
+		if err != nil {
+			if errors.Is(err, worker.ErrMatchLabResetInProgress) {
+				ErrorLocked(r).WithMessage(err.Error()).WithCause(err).Send(w, r)
+			} else {
+				SendError(w, r, err)
+			}
+			return
+		}
+		SendData(w, r, http.StatusAccepted, status)
+	default:
+		ErrorMethodNotAllowed(r).Send(w, r)
+	}
+}
+
 func AddWorkerEndpoints(router *http.ServeMux) {
 	authed := EnsureAuthed
 
@@ -315,4 +355,5 @@ func AddWorkerEndpoints(router *http.ServeMux) {
 	router.HandleFunc("/workers/{id}/job-logs/{jobId}", authed(handleWorkerJobLog))
 	router.HandleFunc("/workers/{id}/temporary-files", authed(handleWorkerTemporaryFiles))
 	router.HandleFunc("/workers/{id}/progress", authed(handleWorkerProgress))
+	router.HandleFunc("/workers/{id}/matchlab/reset", authed(handleResetMatchLabWorker))
 }

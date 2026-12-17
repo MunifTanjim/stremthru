@@ -28,6 +28,30 @@ export type WorkerTemporaryFile = {
   size: string;
 };
 
+export type MatchLabResetStatus = {
+  id?: string;
+  status: "idle" | "started" | "done" | "failed" | "interrupted";
+  include_parsing: boolean;
+  torrents: number;
+  updated_at?: string;
+  error?: string;
+};
+
+export function useMatchLabResetStatus(workerId: string) {
+  return useQuery({
+    enabled: workerId === "map-imdb-torrent",
+    queryFn: async () => {
+      const { data } = await api<MatchLabResetStatus>(
+        `/workers/${workerId}/matchlab/reset`,
+      );
+      return data;
+    },
+    queryKey: ["/workers/{id}/matchlab/reset", workerId],
+    refetchInterval: (query) =>
+      query.state.data?.status === "started" ? 2000 : false,
+  });
+}
+
 export function useWorkerDetails() {
   return useQuery({
     queryFn: getWorkerDetails,
@@ -90,7 +114,25 @@ export function useWorkerMutation(workerId: string) {
     },
   });
 
-  return { deleteJobLog, purgeJobLogs, purgeTemporaryFiles, resetProgress };
+  const resetMatchLab = useMutation({
+    mutationFn: async (includeParsing: boolean) => {
+      const { data } = await api<MatchLabResetStatus>(
+        `/workers/${workerId}/matchlab/reset`,
+        {
+          method: "POST",
+          body: { include_parsing: includeParsing },
+        },
+      );
+      return data;
+    },
+    onSuccess: async (_, __, ___, ctx) => {
+      await ctx.client.invalidateQueries({
+        queryKey: ["/workers/{id}/matchlab/reset", workerId],
+      });
+    },
+  });
+
+  return { deleteJobLog, purgeJobLogs, purgeTemporaryFiles, resetProgress, resetMatchLab };
 }
 
 export function useWorkerTemporaryFiles(workerId: string) {
