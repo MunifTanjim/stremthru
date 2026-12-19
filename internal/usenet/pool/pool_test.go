@@ -586,6 +586,102 @@ func TestFetchSegment_Singleflight(t *testing.T) {
 	assert.Equal(t, 1, countBodyRequests(server1, messageId), "Server should receive exactly 1 BODY request (singleflight)")
 }
 
+// newBlockedFetch returns a pool whose only connection is held by the test, so a fetch
+// started on it stays pending (waiting for a connection) until release is called.
+func newBlockedFetch(t *testing.T, testData []byte, messageId string) (usenetPool *Pool, segment *nzb.Segment, server *nntptest.Server, release func()) {
+	server = nntptest.NewServer(t, "200 NNTP Service Ready")
+	encoded := encodeYenc(testData, "test.bin", 1, 1, int64(len(testData)), 1)
+	lines := strings.Split(strings.TrimSpace(string(encoded)), "\r\n")
+	server.SetResponseWithDelay("BODY <"+messageId+">", 100*time.Millisecond, "222 0 <"+messageId+">", lines)
+	server.Start(t)
+
+	pool := nntptest.NewPool(t, server, &nntp.PoolConfig{MaxSize: 1})
+	heldConn, err := pool.Acquire(t.Context())
+	require.NoError(t, err)
+	var once sync.Once
+	release = func() { once.Do(heldConn.Release) }
+	t.Cleanup(release)
+
+	usenetPool = &Pool{
+		Log: logger.Scoped("test/usenet/pool"),
+		providers: []*providerPool{
+			{Pool: pool, priority: 0, isBackup: false},
+		},
+		segmentCache: getNoopSegmentCache(),
+	}
+	segment = &nzb.Segment{MessageId: messageId, Bytes: int64(len(testData)), Number: 1}
+	return usenetPool, segment, server, release
+}
+
+// A requester that joined a shared fetch must not fail because the first requester went away.
+func TestFetchSegment_SharedFetchOutlivesFirstCaller(t *testing.T) {
+	testData := []byte("shared segment survives the first caller")
+	messageId := "shared-context@example.com"
+	usenetPool, segment, server, release := newBlockedFetch(t, testData, messageId)
+
+	firstCtx, cancelFirst := context.WithCancel(t.Context())
+	defer cancelFirst()
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := usenetPool.fetchSegment(firstCtx, segment, []string{"alt.test"})
+		firstDone <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // first requester is now waiting for the held connection
+
+	type fetchResult struct {
+		data *SegmentData
+		err  error
+	}
+	secondDone := make(chan fetchResult, 1)
+	go func() {
+		data, err := usenetPool.fetchSegment(t.Context(), segment, []string{"alt.test"})
+		secondDone <- fetchResult{data: data, err: err}
+	}()
+	time.Sleep(50 * time.Millisecond) // second requester has joined the shared fetch
+
+	cancelFirst()
+	require.ErrorIs(t, <-firstDone, context.Canceled)
+	release()
+
+	select {
+	case result := <-secondDone:
+		require.NoError(t, result.err)
+		require.NotNil(t, result.data)
+		assert.Equal(t, testData, result.data.Body)
+	case <-time.After(2 * time.Second):
+		t.Fatal("remaining requester did not receive the shared segment")
+	}
+	assert.Equal(t, 1, countBodyRequests(server, messageId), "shared fetch should issue one BODY request")
+}
+
+// Once the last requester is gone the shared fetch must stop, not keep running detached.
+func TestFetchSegment_SharedFetchCancelledWithLastCaller(t *testing.T) {
+	testData := []byte("nobody is waiting for this segment")
+	messageId := "shared-cancel@example.com"
+	usenetPool, segment, server, release := newBlockedFetch(t, testData, messageId)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := usenetPool.fetchSegment(ctx, segment, []string{"alt.test"})
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	release()
+
+	time.Sleep(300 * time.Millisecond) // a leaked fetch would grab the freed connection and issue BODY
+	assert.Equal(t, 0, countBodyRequests(server, messageId), "abandoned fetch must not reach the server")
+
+	// a later requester starts a fresh fetch and succeeds
+	data, err := usenetPool.fetchSegment(t.Context(), segment, []string{"alt.test"})
+	require.NoError(t, err)
+	assert.Equal(t, testData, data.Body)
+}
+
 func TestFetchSegment_NoProvidersConfigured(t *testing.T) {
 	messageId := "noproviders@example.com"
 
