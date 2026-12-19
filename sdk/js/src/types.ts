@@ -31,3 +31,10 @@ export type StoreTorzStatus =
   | "uploading";
 
 export type StoreUserSubscriptionStatus = "expired" | "premium" | "trial";
+
+export type StremThruStoreMagnetMedia = {
+  episode?: number;
+  imdbId: string;
+  season?: number;
+  type: "movie" | "series";
+};
