@@ -219,7 +219,12 @@ func (p *Pool) GetConnection(ctx context.Context, excluder ProviderExcluder, max
 		}
 	}
 
-	return providers[0].Acquire(ctx)
+	// All are full: take the connection that any of them frees first.
+	pools := make([]*nntp.Pool, len(providers))
+	for i, provider := range providers {
+		pools[i] = provider.Pool
+	}
+	return nntp.AcquireFirst(ctx, pools)
 }
 
 func isArticleNotFoundError(err error) bool {
