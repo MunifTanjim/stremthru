@@ -1,6 +1,7 @@
 package usenet_webdav
 
 import (
+	"context"
 	"os"
 	"time"
 
@@ -39,3 +40,15 @@ func (e *contentEntryInfo) Mode() os.FileMode  { return 0644 }
 func (e *contentEntryInfo) ModTime() time.Time { return e.entry.ModTime }
 func (e *contentEntryInfo) IsDir() bool        { return false }
 func (e *contentEntryInfo) Sys() any           { return nil }
+
+// ContentType reports the content type from the file name. Without it,
+// x/net/webdav opens each file of a PROPFIND listing and, when the system
+// MIME table does not know the extension (the Alpine image has none, so not
+// even .mkv or .mp4), reads its first 512 bytes to sniff the type: for a
+// usenet file, that loads the NZB and fetches its first segments.
+func (e *contentEntryInfo) ContentType(ctx context.Context) (string, error) {
+	if ctype := knownContentType(e.entry.Name); ctype != "" {
+		return ctype, nil
+	}
+	return "application/octet-stream", nil
+}
