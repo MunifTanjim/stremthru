@@ -24,9 +24,14 @@ type RARArchive struct {
 	r        *rardecode.RarFS
 }
 
+// rarReadBufferSize is the buffer rardecode reads archive data through. Its
+// default of 4 KB splits each 32 KB read of an HTTP response into 8 reads
+// of the volume stream, and 8 writes to the response.
+const rarReadBufferSize = 64 * 1024
+
 func (ura *RARArchive) open() error {
 	if ura.r == nil {
-		opts := []rardecode.Option{rardecode.FileSystem(ura.fs), rardecode.SkipCheck}
+		opts := []rardecode.Option{rardecode.FileSystem(ura.fs), rardecode.SkipCheck, rardecode.BufferSize(rarReadBufferSize)}
 		if ura.password != "" {
 			opts = append(opts, rardecode.Password(ura.password))
 		}

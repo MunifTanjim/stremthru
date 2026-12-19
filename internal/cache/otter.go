@@ -92,8 +92,8 @@ func (c *otterCache[V]) AddWithLifetime(key string, value V, lifetime time.Durat
 	}
 
 	c.otter.Set(key, value)
-	if lifetime > 0 {
-		c.otter.SetExpiresAfter(key, lifetime)
+	if lifetime != c.lifetime {
+		c.otter.SetExpiresAfter(key, otterExpiresAfter(lifetime))
 	}
 	return nil
 }
@@ -120,6 +120,26 @@ type cacheSizer interface {
 	CacheSize() int64
 }
 
+// otterNoExpiry is the lifetime of an entry added with a lifetime of 0, which
+// stays until it is evicted.
+const otterNoExpiry = 100 * 365 * 24 * time.Hour
+
+func otterExpiresAfter(lifetime time.Duration) time.Duration {
+	if lifetime > 0 {
+		return lifetime
+	}
+	return otterNoExpiry
+}
+
+// otterClock is the time source of otter caches, nil for the real time.
+var otterClock otter.Clock
+
+// newOtterExpiry sets the lifetime of an entry when it is written.
+// AddWithLifetime overrides it for a single entry.
+func newOtterExpiry[V any](lifetime time.Duration) otter.ExpiryCalculator[string, V] {
+	return otter.ExpiryWriting[string, V](otterExpiresAfter(lifetime))
+}
+
 func newOtterCache[V any](conf *CacheConfig) Cache[V] {
 	if conf.DiskBacked {
 		return newDiskBackedCache[V](conf)
@@ -127,7 +147,10 @@ func newOtterCache[V any](conf *CacheConfig) Cache[V] {
 
 	filePath := filepath.Join(cacheDir, conf.Name+".gob")
 
-	opts := &otter.Options[string, V]{}
+	opts := &otter.Options[string, V]{
+		ExpiryCalculator: newOtterExpiry[V](conf.Lifetime),
+		Clock:            otterClock,
+	}
 
 	if conf.MaxSize > 0 {
 		opts.MaximumWeight = uint64(conf.MaxSize)

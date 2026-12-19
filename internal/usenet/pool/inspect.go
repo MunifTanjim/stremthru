@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 
 	"github.com/MunifTanjim/stremthru/internal/config"
 	"github.com/MunifTanjim/stremthru/internal/logger"
@@ -289,9 +290,10 @@ func (p *Pool) InspectNZBContent(ctx context.Context, nzbDoc *nzb.NZB, password 
 				volume:   -1,
 			}
 			if detectedType == FileTypeRAR && fr.startSegment != nil {
-				boundaryBytes := append([]byte{}, fr.startSegment.Body...)
+				// Read only, so the first segment's body serves alone.
+				boundaryBytes := fr.startSegment.Body
 				if fr.endSegment != nil {
-					boundaryBytes = append(boundaryBytes, fr.endSegment.Body...)
+					boundaryBytes = slices.Concat(fr.startSegment.Body, fr.endSegment.Body)
 				}
 				if vi, err := rardecode.ReadVolumeInfo(bytes.NewReader(boundaryBytes), rardecode.SkipCheck, rardecode.IterHeadersOnly); err == nil {
 					af.volume = vi.Number

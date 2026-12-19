@@ -5,6 +5,7 @@ import (
 	"encoding/gob"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/MunifTanjim/stremthru/internal/util"
@@ -38,7 +39,13 @@ func newDiskBackedCache[V any](conf *CacheConfig) Cache[V] {
 	}
 
 	opts := &otter.Options[string, diskBackedCacheMeta]{
+		ExpiryCalculator: newOtterExpiry[diskBackedCacheMeta](conf.Lifetime),
+		Clock:            otterClock,
 		OnAtomicDeletion: func(e otter.DeletionEvent[string, diskBackedCacheMeta]) {
+			// A replaced entry shares its file with the entry that replaced it.
+			if e.Cause == otter.CauseReplacement {
+				return
+			}
 			os.RemoveAll(filepath.Join(dir, e.Key))
 		},
 	}
@@ -109,13 +116,28 @@ func (c *diskBackedCache[V]) Add(key string, value V) error {
 	return c.AddWithLifetime(key, value, c.lifetime)
 }
 
+// encodeBufferPool holds buffers to encode values in before they are
+// written. Buffers that grew past maxPooledEncodeBufferSize are dropped, so
+// a rare large value is not kept alive.
+var encodeBufferPool = sync.Pool{
+	New: func() any { return new(bytes.Buffer) },
+}
+
+const maxPooledEncodeBufferSize = 4 << 20
+
 func (c *diskBackedCache[V]) AddWithLifetime(key string, value V, lifetime time.Duration) error {
 	if key == "" {
 		return nil
 	}
 
-	var buf bytes.Buffer
-	if err := gob.NewEncoder(&buf).Encode(value); err != nil {
+	buf := encodeBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledEncodeBufferSize {
+			encodeBufferPool.Put(buf)
+		}
+	}()
+	if err := gob.NewEncoder(buf).Encode(value); err != nil {
 		return err
 	}
 
@@ -125,25 +147,60 @@ func (c *diskBackedCache[V]) AddWithLifetime(key string, value V, lifetime time.
 	} else if sizer, ok := any(&value).(cacheSizer); ok {
 		size = sizer.CacheSize()
 	}
-	c.otter.Set(key, diskBackedCacheMeta{Size: size})
-	if lifetime > 0 {
-		c.otter.SetExpiresAfter(key, lifetime)
+
+	// The old entry goes first, with its file, so that removing it cannot
+	// remove the new file. The new file is complete before its entry is
+	// set, so a reader never sees a partial file.
+	c.otter.Invalidate(key)
+	if err := c.writeFile(key, buf.Bytes()); err != nil {
+		return err
 	}
 
-	if err := os.WriteFile(c.getFilePath(key), buf.Bytes(), 0644); err != nil {
-		return err
+	c.otter.Set(key, diskBackedCacheMeta{Size: size})
+	if lifetime != c.lifetime {
+		c.otter.SetExpiresAfter(key, otterExpiresAfter(lifetime))
 	}
 
 	return nil
 }
 
+// writeFile writes the file of key through a temporary file, which is renamed
+// to the file of key once complete.
+func (c *diskBackedCache[V]) writeFile(key string, data []byte) error {
+	f, err := os.CreateTemp(c.dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(0644)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), c.getFilePath(key))
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
+}
+
 func (c *diskBackedCache[V]) Get(key string, value *V) bool {
-	data, err := os.ReadFile(c.getFilePath(key))
+	// An entry is set only once its file is complete, and is removed before
+	// its file is, so a key without one is a miss.
+	if _, found := c.otter.GetEntryQuietly(key); !found {
+		return false
+	}
+	f, err := os.Open(c.getFilePath(key))
 	if err != nil {
 		c.otter.Invalidate(key)
 		return false
 	}
-	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(value); err != nil {
+	defer f.Close()
+	// Decoding from the file skips a copy of the whole file in memory.
+	if err := gob.NewDecoder(f).Decode(value); err != nil {
 		return false
 	}
 	return true
