@@ -93,6 +93,10 @@ type UserData struct {
 	encoded   string             `json:"-"` // correctly configured
 	manifests []stremio.Manifest `json:"-"`
 	resolver  upstreamsResolver  `json:"-"`
+
+	// transformersPending is set when the extractors and template referenced
+	// by id are yet to be fetched by loadTransformers.
+	transformersPending bool `json:"-"`
 }
 
 func (ud UserData) StripSecrets() UserData {
@@ -495,12 +499,6 @@ func getUserData(r *http.Request) (*UserData, error) {
 				if config.IsPublicInstance {
 					up.ExtractorId = getNewTransformerExtractorId(up.ExtractorId)
 				}
-
-				if extractor, err := getExtractor(up.ExtractorId); err != nil {
-					LogError(r, fmt.Sprintf("failed to fetch extractor(%s)", up.ExtractorId), err)
-				} else {
-					up.extractor = extractor
-				}
 			}
 		}
 
@@ -508,13 +506,9 @@ func getUserData(r *http.Request) (*UserData, error) {
 			if config.IsPublicInstance && !strings.HasPrefix(data.TemplateId, BUILTIN_TRANSFORMER_ENTITY_ID_PREFIX) {
 				data.TemplateId = BUILTIN_TRANSFORMER_ENTITY_ID_PREFIX + data.TemplateId
 			}
-
-			if template, err := getTemplate(data.TemplateId); err != nil {
-				LogError(r, fmt.Sprintf("failed to fetch template(%s)", data.TemplateId), err)
-			} else {
-				data.template = template
-			}
 		}
+
+		data.transformersPending = true
 	}
 
 	if IsMethod(r, http.MethodPost) {
@@ -623,4 +617,34 @@ func getUserData(r *http.Request) (*UserData, error) {
 	}
 
 	return data, nil
+}
+
+// loadTransformers fetches the stream extractors and template referenced by
+// id in the userdata resolved by getUserData. Only the stream and configure
+// handlers use them.
+func (ud *UserData) loadTransformers(r *http.Request) {
+	if !ud.transformersPending {
+		return
+	}
+	ud.transformersPending = false
+
+	for i := range ud.Upstreams {
+		up := &ud.Upstreams[i]
+
+		if up.ExtractorId != "" {
+			if extractor, err := getExtractor(up.ExtractorId); err != nil {
+				LogError(r, fmt.Sprintf("failed to fetch extractor(%s)", up.ExtractorId), err)
+			} else {
+				up.extractor = extractor
+			}
+		}
+	}
+
+	if ud.TemplateId != "" {
+		if template, err := getTemplate(ud.TemplateId); err != nil {
+			LogError(r, fmt.Sprintf("failed to fetch template(%s)", ud.TemplateId), err)
+		} else {
+			ud.template = template
+		}
+	}
 }
