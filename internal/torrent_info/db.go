@@ -69,17 +69,29 @@ func (csi CommaSeperatedInt) Value() (driver.Value, error) {
 }
 
 func (csi *CommaSeperatedInt) Scan(value any) error {
-	css := CommaSeperatedString{}
-	if err := css.Scan(value); err != nil {
-		return err
+	var str string
+	switch v := value.(type) {
+	case nil:
+	case string:
+		str = v
+	case []byte:
+		str = string(v)
+	default:
+		return errors.New("failed to convert value to string")
 	}
-	*csi = make([]int, len(css))
-	for i := range css {
-		v, err := strconv.Atoi(css[i])
+	if str == "" {
+		*csi = []int{}
+		return nil
+	}
+	*csi = make([]int, strings.Count(str, ",")+1)
+	for i := range *csi {
+		part, rest, _ := strings.Cut(str, ",")
+		v, err := strconv.Atoi(part)
 		if err != nil {
 			return err
 		}
 		(*csi)[i] = v
+		str = rest
 	}
 	return nil
 }
@@ -601,14 +613,14 @@ var query_get_by_hashes = fmt.Sprintf(
 )
 
 func GetByHashes(hashes []string) (map[string]TorrentInfo, error) {
-	byHash := map[string]TorrentInfo{}
-
 	if len(hashes) == 0 {
-		return byHash, nil
+		return map[string]TorrentInfo{}, nil
 	}
 
+	byHash := make(map[string]TorrentInfo, len(hashes))
+
 	query_in_hashes, args := db.InStringValues(hashes)
-	query := fmt.Sprintf("%s %s", query_get_by_hashes, query_in_hashes)
+	query := query_get_by_hashes + " " + query_in_hashes
 	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -846,10 +858,23 @@ var prevRecordCache = cache.NewLRUCache[prevRecordData](&cache.CacheConfig{
 	MaxSize:  500_000,
 })
 
+// Upsert chunks have at most 150 rows, and the query depends only on the row
+// count, so it is built once per count.
+var upsertQueryByCount [150 + 1]atomic.Pointer[string]
+
 func get_upsert_query(count int) string {
-	return query_upsert_before_values +
+	if count < len(upsertQueryByCount) {
+		if query := upsertQueryByCount[count].Load(); query != nil {
+			return *query
+		}
+	}
+	query := query_upsert_before_values +
 		util.RepeatJoin(query_upsert_values_placeholder, count, ",") +
 		query_upsert_on_conflict
+	if count < len(upsertQueryByCount) {
+		upsertQueryByCount[count].Store(&query)
+	}
+	return query
 }
 
 func shouldDiscardTorrentTitle(hash, ttitle string) bool {
@@ -866,9 +891,10 @@ func Upsert(items []TorrentInfoInsertData, category TorrentInfoCategory, discard
 	errs := []error{}
 	for cItems := range slices.Chunk(items, 150) {
 		count := len(cItems)
-		seenHash := map[string]struct{}{}
-		recordDataByHash := map[string]prevRecordData{}
-		args := make([]any, 0, 7*count)
+		seenHash := make(map[string]struct{}, count)
+		recordDataByHash := make(map[string]prevRecordData, count)
+		// 9 values per row, then the 2 upsertConflictArgs.
+		args := make([]any, 0, 9*count+2)
 		for _, t := range cItems {
 			if _, seen := seenHash[t.Hash]; seen {
 				count--
@@ -912,7 +938,7 @@ func Upsert(items []TorrentInfoInsertData, category TorrentInfoCategory, discard
 				continue
 			}
 
-			fingerprint := xxh3.HashString(t.TorrentTitle + "|" + strconv.FormatInt(t.Size, 10) + "|" + strconv.FormatBool(t.Private))
+			fingerprint := upsertFingerprint(t.TorrentTitle, t.Size, t.Private)
 			var prev prevRecordData
 			if prevRecordCache.Get(t.Hash, &prev) && (prev.Source == tSource || prev.Source == string(TorrentInfoSourceDHT) || prev.Fingerprint == fingerprint) {
 				upsertSkipCount.Add(1)
@@ -952,6 +978,17 @@ func Upsert(items []TorrentInfoInsertData, category TorrentInfoCategory, discard
 	}
 
 	return errors.Join(errs...)
+}
+
+// upsertFingerprint hashes "title|size|private" without building the string.
+func upsertFingerprint(title string, size int64, private bool) uint64 {
+	var buf [256]byte
+	b := append(buf[:0], title...)
+	b = append(b, '|')
+	b = strconv.AppendInt(b, size, 10)
+	b = append(b, '|')
+	b = strconv.AppendBool(b, private)
+	return xxh3.Hash(b)
 }
 
 var get_unparsed_query = fmt.Sprintf(
@@ -1084,10 +1121,23 @@ var query_upsert_parsed_on_confict = fmt.Sprintf(
 	db.CurrentTimestamp,
 )
 
+// UpsertParsed chunks have at most 200 rows, and the query depends only on the
+// row count, so it is built once per count.
+var upsertParsedQueryByCount [200 + 1]atomic.Pointer[string]
+
 func get_upsert_parsed_query(count int) string {
-	return query_upsert_parsed_before_values +
+	if count < len(upsertParsedQueryByCount) {
+		if query := upsertParsedQueryByCount[count].Load(); query != nil {
+			return *query
+		}
+	}
+	query := query_upsert_parsed_before_values +
 		util.RepeatJoin(query_upsert_parsed_values_placeholder, count, ",") +
 		query_upsert_parsed_on_confict
+	if count < len(upsertParsedQueryByCount) {
+		upsertParsedQueryByCount[count].Store(&query)
+	}
+	return query
 }
 
 func UpsertParsed(tInfos []*TorrentInfo) error {
