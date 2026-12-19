@@ -61,13 +61,18 @@ func (ud UserData) fetchStream(ctx *Ctx, r *http.Request, rType, id string) (*st
 	isImdbStremId := strings.HasPrefix(stremId, "tt")
 	torrentInfoCategory := torrent_info.GetCategoryFromStremId(stremId, rType)
 
+	// pullWg tracks the synchronous buddy pull; only the torz listing below
+	// reads what it stores, so the upstream fetches do not wait for it.
+	var pullWg sync.WaitGroup
 	nsid, err := torrent_stream.NormalizeStreamId(stremId)
 	if err == nil {
 		cleanSId := nsid.ToClean()
 		if !ud.IncludeTorz || lazyPullTorz {
 			go buddy.PullTorrentsByStremId(cleanSId, "")
 		} else {
-			buddy.PullTorrentsByStremId(cleanSId, "")
+			pullWg.Go(func() {
+				buddy.PullTorrentsByStremId(cleanSId, "")
+			})
 		}
 
 		torznab_indexer_syncinfo.QueueJob(nsid.String())
@@ -82,6 +87,7 @@ func (ud UserData) fetchStream(ctx *Ctx, r *http.Request, rType, id string) (*st
 	if ud.IncludeTorz {
 		chunkIdxOffset = 1
 		wg.Go(func() {
+			pullWg.Wait()
 
 			hashes, err := torrent_info.ListHashesByStremId(stremId)
 			if err != nil {
@@ -170,7 +176,11 @@ func (ud UserData) fetchStream(ctx *Ctx, r *http.Request, rType, id string) (*st
 				if len(tInfos) > 0 {
 					worker.TorrentPusherQueue.Queue(stremId)
 				}
-				go torrent_info.Upsert(tInfos, torrentInfoCategory, false)
+				go func() {
+					// keep the pulled torrents stored before the upstream ones
+					pullWg.Wait()
+					torrent_info.Upsert(tInfos, torrentInfoCategory, false)
+				}()
 			}
 			chunks[idx] = wstreams
 		})
