@@ -330,6 +330,14 @@ func (p *Pool) Acquire(ctx context.Context) (*PooledConnection, error) {
 			p.Log.Trace("Acquire - connection acquired", "provider", p.Id())
 			return conn, nil
 		} else {
+			// The caller's context ended: no failure of the provider, even
+			// when the error looks like one (DeadlineExceeded is a net.Error).
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				if conn != nil {
+					conn.Destroy()
+				}
+				return nil, ctxErr
+			}
 			if isConnectionError(err) {
 				p.Log.Trace("Acquire - connection error, retrying", "error", err, "attempt", attempt+1)
 				if conn != nil {
