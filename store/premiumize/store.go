@@ -218,6 +218,30 @@ func (c *StoreClient) getCachedMagnetFiles(apiKey string, magnet string, include
 	return files, nil
 }
 
+// Premiumize has no bulk endpoint for the file list of a cached magnet, so
+// each one needs its own request. Run a few of them at a time instead of
+// one after another.
+const getCachedMagnetFilesConcurrency = 5
+
+func (c *StoreClient) getCachedMagnetFilesBulk(apiKey string, magnets []string, includeLink bool) ([][]store.MagnetFile, error) {
+	filesList := make([][]store.MagnetFile, len(magnets))
+	errs := make([]error, len(magnets))
+	sem := make(chan struct{}, getCachedMagnetFilesConcurrency)
+	var wg sync.WaitGroup
+	for i, magnet := range magnets {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			filesList[i], errs[i] = c.getCachedMagnetFiles(apiKey, magnet, includeLink)
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return filesList, nil
+}
+
 func (c *StoreClient) checkMagnet(params *store.CheckMagnetParams, includeLinkAndPath bool) (*store.CheckMagnetData, error) {
 	magnetByHash := make(map[string]core.MagnetLink, len(params.Magnets))
 	hashes := make([]string, 0, len(params.Magnets))
@@ -291,6 +315,8 @@ func (c *StoreClient) checkMagnet(params *store.CheckMagnetParams, includeLinkAn
 				}
 
 				items := []store.AddMagnetData{}
+				cachedItemIdxs := []int{}
+				cachedMagnets := []string{}
 				for idx, is_cached := range res.Data.Response {
 					magnet, err := core.ParseMagnetLink(ccParams.Items[idx])
 					if err != nil {
@@ -313,17 +339,21 @@ func (c *StoreClient) checkMagnet(params *store.CheckMagnetParams, includeLinkAn
 
 					if is_cached {
 						item.Status = store.MagnetStatusCached
-
-						files, err := c.getCachedMagnetFiles(params.APIKey, item.Magnet, includeLinkAndPath)
-						if err != nil {
-							hasError = true
-							errs[i] = err
-							return
-						}
-						item.Files = files
+						cachedItemIdxs = append(cachedItemIdxs, len(items))
+						cachedMagnets = append(cachedMagnets, item.Magnet)
 					}
 
 					items = append(items, item)
+				}
+
+				filesList, err := c.getCachedMagnetFilesBulk(params.APIKey, cachedMagnets, includeLinkAndPath)
+				if err != nil {
+					hasError = true
+					errs[i] = err
+					return
+				}
+				for j, itemIdx := range cachedItemIdxs {
+					items[itemIdx].Files = filesList[j]
 				}
 
 				cItems[i] = items
