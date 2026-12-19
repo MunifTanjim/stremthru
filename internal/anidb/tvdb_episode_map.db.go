@@ -495,11 +495,10 @@ func (r *AniDBTVDBEpisodeMapsResult) GroupByAniDBId() []tvdbEpisodeMapByAniDBId 
 }
 
 func (r *AniDBTVDBEpisodeMapsResult) GetByAniDBId(anidbId string) *tvdbEpisodeMapByAniDBId {
-	if r.idxByAniDBId == nil {
-		r.GroupByAniDBId()
-	}
+	// GroupByAniDBId builds the index under the lock, once
+	groupedByAniDBId := r.GroupByAniDBId()
 	if idx, ok := r.idxByAniDBId[anidbId]; ok {
-		return &r.groupedByAniDBId[idx]
+		return &groupedByAniDBId[idx]
 	}
 	return nil
 }

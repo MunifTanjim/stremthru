@@ -2,6 +2,7 @@ package realdebrid
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -131,9 +132,14 @@ func (c *StoreClient) addIdHashMapCache(params request.Context, id, hash string)
 	defer c.idsByHashCacheMutex.Unlock()
 
 	c.hashByIdCache.Add(c.getCacheKey(params, id), hash)
+	// cached maps are shared with readers (AddMagnet ranges over them without
+	// the lock), so they must never be modified in place.
 	ids := map[string]bool{}
 	if c.idsByHashCache.Get(c.getCacheKey(params, hash), &ids) {
-		ids[id] = true
+		if !ids[id] {
+			ids = maps.Clone(ids)
+			ids[id] = true
+		}
 		c.idsByHashCache.Add(c.getCacheKey(params, hash), ids)
 	} else {
 		c.idsByHashCache.Add(c.getCacheKey(params, hash), map[string]bool{id: true})
@@ -147,7 +153,10 @@ func (c *StoreClient) removeIdHashMapCache(params request.Context, id, hash stri
 	c.hashByIdCache.Remove(c.getCacheKey(params, id))
 	ids := map[string]bool{}
 	if c.idsByHashCache.Get(c.getCacheKey(params, hash), &ids) {
-		delete(ids, id)
+		if _, ok := ids[id]; ok {
+			ids = maps.Clone(ids)
+			delete(ids, id)
+		}
 		if len(ids) == 0 {
 			c.idsByHashCache.Remove(c.getCacheKey(params, hash))
 		} else {

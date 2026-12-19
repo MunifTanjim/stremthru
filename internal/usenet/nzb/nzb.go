@@ -54,10 +54,9 @@ type File struct {
 	Groups   []string  `xml:"groups>group"`
 	Segments []Segment `xml:"segments>segment"`
 
-	name       string   `xml:"-"`
-	number     int      `xml:"-"`
-	totalSize  int64    `xml:"-"`
-	messageIds []string `xml:"-"`
+	name      string `xml:"-"`
+	number    int    `xml:"-"`
+	totalSize int64  `xml:"-"` // set by Parse
 }
 
 func (f *File) Name() string {
@@ -107,6 +106,7 @@ func Parse(r io.Reader) (*NZB, error) {
 		if f.Groups == nil {
 			f.Groups = []string{}
 		}
+		f.totalSize = f.segmentsSize()
 		slices.SortStableFunc(f.Segments, func(a, b Segment) int {
 			return a.Number - b.Number
 		})
@@ -158,26 +158,27 @@ func (n *NZB) GetLargestFileIdx(skip func(filename string) bool) int {
 	return largestIdx
 }
 
+// Size is computed by Parse, so that a parsed NZB is safe for concurrent use.
 func (f *File) Size() int64 {
-	if f.totalSize == 0 {
-		var bytes int64
-		for i := range f.Segments {
-			bytes += f.Segments[i].Bytes
-		}
-		f.totalSize = bytes
+	if f.totalSize != 0 {
+		return f.totalSize
 	}
-	return f.totalSize
+	return f.segmentsSize()
+}
+
+func (f *File) segmentsSize() (bytes int64) {
+	for i := range f.Segments {
+		bytes += f.Segments[i].Bytes
+	}
+	return bytes
 }
 
 func (f *File) MessageIds() []string {
-	if f.messageIds == nil {
-		ids := make([]string, len(f.Segments))
-		for i := range f.Segments {
-			ids[i] = strings.TrimSpace(f.Segments[i].MessageId)
-		}
-		f.messageIds = ids
+	ids := make([]string, len(f.Segments))
+	for i := range f.Segments {
+		ids[i] = strings.TrimSpace(f.Segments[i].MessageId)
 	}
-	return f.messageIds
+	return ids
 }
 
 func (f *File) SegmentCount() int {
