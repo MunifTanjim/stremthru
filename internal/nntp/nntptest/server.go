@@ -2,7 +2,6 @@ package nntptest
 
 import (
 	"bufio"
-	"fmt"
 	"net"
 	"slices"
 	"strconv"
@@ -31,11 +30,13 @@ type Server struct {
 	responses       map[string][]response
 	responseIndex   map[string]int
 	requestCommands requestCommands
+	latency         time.Duration
+	conns           map[net.Conn]struct{}
 	mu              sync.RWMutex
 	done            chan struct{}
 }
 
-func NewServer(t *testing.T, greeting string) *Server {
+func NewServer(t testing.TB, greeting string) *Server {
 	t.Helper()
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -49,6 +50,7 @@ func NewServer(t *testing.T, greeting string) *Server {
 		responses:     make(map[string][]response),
 		responseIndex: make(map[string]int),
 		done:          make(chan struct{}),
+		conns:         make(map[net.Conn]struct{}),
 	}
 
 	s.SetResponse("DATE", "111 20260101000000")
@@ -97,6 +99,25 @@ func (s *Server) SetResponseWithDelay(command string, delay time.Duration, statu
 	s.responses[command] = append(s.responses[command], resp)
 }
 
+// SetLatency delays the answer to every command by d, on top of a response's
+// own delay, to simulate the round trip to a remote server.
+func (s *Server) SetLatency(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.latency = d
+}
+
+// DropConnections closes every open client connection, as a server that
+// drops idle connections does.
+func (s *Server) DropConnections() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for conn := range s.conns {
+		conn.Close()
+	}
+	clear(s.conns)
+}
+
 // nextResponse returns the next response for a key and advances the index.
 // Caller must hold s.mu.
 func (s *Server) nextResponse(key string, responses []response) response {
@@ -140,7 +161,7 @@ func (s *Server) ClearRequestCommands() {
 	s.requestCommands = nil
 }
 
-func (s *Server) Start(t *testing.T) {
+func (s *Server) Start(t testing.TB) {
 	t.Helper()
 	t.Cleanup(func() {
 		s.Close()
@@ -164,9 +185,26 @@ func (s *Server) Start(t *testing.T) {
 }
 
 func (s *Server) handleConn(conn net.Conn) {
-	defer conn.Close()
+	s.mu.Lock()
+	s.conns[conn] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.conns, conn)
+		s.mu.Unlock()
+		conn.Close()
+	}()
 
-	fmt.Fprintf(conn, "%s\r\n", s.greeting)
+	// Each response is written whole and flushed, so a large body costs
+	// neither a write per line nor a copy of the body.
+	w := bufio.NewWriterSize(conn, 64*1024)
+	writeLine := func(line string) {
+		w.WriteString(line)
+		w.WriteString("\r\n")
+	}
+
+	writeLine(s.greeting)
+	w.Flush()
 
 	reader := bufio.NewReader(conn)
 	for {
@@ -183,10 +221,16 @@ func (s *Server) handleConn(conn net.Conn) {
 
 		s.mu.Lock()
 		s.requestCommands = append(s.requestCommands, line)
+		latency := s.latency
 		s.mu.Unlock()
 
+		if latency > 0 {
+			time.Sleep(latency)
+		}
+
 		if line == "QUIT" {
-			fmt.Fprintf(conn, "205 Connection closing\r\n")
+			writeLine("205 Connection closing")
+			w.Flush()
 			return
 		}
 
@@ -194,13 +238,14 @@ func (s *Server) handleConn(conn net.Conn) {
 			if response.delay > 0 {
 				time.Sleep(response.delay)
 			}
-			fmt.Fprintf(conn, "%s\r\n", response.statusLine)
+			writeLine(response.statusLine)
 			for _, bodyLine := range response.body {
-				fmt.Fprintf(conn, "%s\r\n", bodyLine)
+				writeLine(bodyLine)
 			}
 			if response.isMultiLine {
-				fmt.Fprintf(conn, ".\r\n") // dot-terminator
+				writeLine(".") // dot-terminator
 			}
+			w.Flush()
 		}
 	}
 }
