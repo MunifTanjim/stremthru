@@ -258,10 +258,12 @@ func GenerateStremThruLink(r *http.Request, ctx *storecontext.Context, link stri
 	return data, nil
 }
 
+const proxyLinkTokenCacheLifetime = 30 * time.Minute
+
 var proxyLinkTokenCache = func() cache.Cache[proxyLinkData] {
 	return cache.NewCache[proxyLinkData](&cache.CacheConfig{
 		Name:     "store:proxyLinkToken",
-		Lifetime: 30 * time.Minute,
+		Lifetime: proxyLinkTokenCacheLifetime,
 	})
 }()
 
@@ -283,6 +285,7 @@ func UnwrapProxyLinkToken(encodedToken string) (user string, link string, header
 		return proxyLink.User, proxyLink.Value, proxyLink.Headers, proxyLink.TunT, nil
 	}
 
+	var expiresAt *jwt.NumericDate
 	if encodedBlob, ok := strings.CutPrefix(encodedToken, "base64."); ok {
 		blob, err := util.Base64DecodeToByte(encodedBlob)
 		if err != nil {
@@ -317,6 +320,8 @@ func UnwrapProxyLinkToken(encodedToken string) (user string, link string, header
 			return "", "", nil, "", err
 		}
 
+		expiresAt = claims.ExpiresAt
+
 		var linkBlob string
 		if claims.Data.EncFormat == "base64" {
 			blob, err := util.Base64Decode(claims.Data.EncLink)
@@ -348,7 +353,15 @@ func UnwrapProxyLinkToken(encodedToken string) (user string, link string, header
 		}
 	}
 
-	proxyLinkTokenCache.Add(encodedToken, *proxyLink)
+	if expiresAt == nil {
+		proxyLinkTokenCache.Add(encodedToken, *proxyLink)
+	} else if lifetime := time.Until(expiresAt.Time); lifetime >= proxyLinkTokenCacheLifetime {
+		proxyLinkTokenCache.Add(encodedToken, *proxyLink)
+	} else if lifetime >= time.Second {
+		// cached entry must not outlive the token. shorter ttl is not cached,
+		// redis cache replaces a ttl below a second with its default.
+		proxyLinkTokenCache.AddWithLifetime(encodedToken, *proxyLink, lifetime)
+	}
 
 	return proxyLink.User, proxyLink.Value, proxyLink.Headers, proxyLink.TunT, nil
 }
