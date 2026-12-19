@@ -338,6 +338,10 @@ func (p *Pool) Acquire(ctx context.Context) (*PooledConnection, error) {
 				errs = append(errs, err)
 				continue
 			}
+			if conn != nil {
+				// It failed the health check.
+				conn.Destroy()
+			}
 			if errors.Is(err, context.Canceled) {
 				return nil, err
 			}
