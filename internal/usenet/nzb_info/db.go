@@ -184,6 +184,29 @@ func GetByHash(hash string) (*NZBInfo, error) {
 	return &info, nil
 }
 
+var query_get_by_hash_for_user = fmt.Sprintf(
+	`SELECT %s FROM %s WHERE %s = ? AND (%s = ? OR %s = '')`,
+	db.JoinColumnNames(columns...),
+	TableName,
+	Column.Hash,
+	Column.User,
+	Column.User,
+)
+
+// GetByHashForUser returns the cached NZB only when it belongs to user.
+// Rows without a recorded user are legacy/unowned and stay readable.
+func GetByHashForUser(hash, user string) (*NZBInfo, error) {
+	row := db.QueryRow(query_get_by_hash_for_user, hash, user)
+	info := NZBInfo{}
+	if err := row.Scan(&info.Id, &info.Hash, &info.Name, &info.Size, &info.FileCount, &info.Password, &info.URL, &info.ContentFiles, &info.Streamable, &info.User, &info.Date, &info.Status, &info.IndexerId, &info.InspectionMeta, &info.CAt, &info.UAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &info, nil
+}
+
 var query_get_by_hashes = fmt.Sprintf(
 	`SELECT %s FROM %s WHERE %s IN `,
 	db.JoinColumnNames(columns...),
