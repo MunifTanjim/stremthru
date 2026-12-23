@@ -1282,23 +1282,16 @@ func ListHashesByStremId(stremId string) ([]string, error) {
 	var args []any
 
 	if strings.Contains(stremId, ":") {
-		args = make([]any, 0, 5)
-		query += query_list_hashes_by_stremid_from_torrent_stream
-		args = append(args, stremId)
+		query += query_list_hashes_by_stremid_from_torrent_stream + " UNION " + query_list_hashes_by_stremid_from_imdb_torrent_for_series
 		parts := strings.SplitN(stremId, ":", 3)
-		args = append(args, parts[0])
-		switch len(parts) {
-		case 3:
-			query += " UNION " + query_list_hashes_by_stremid_from_imdb_torrent_for_series
-			args = append(args, parts[0], "%,"+parts[1]+",%", "%,"+parts[2]+",%")
-		case 2:
-			query += " UNION " + query_list_hashes_by_stremid_from_imdb_torrent_for_series
-			args = append(args, parts[0], "%,"+parts[1]+",%", "%")
+		sidPattern, episodePattern := stremId+":%", "%"
+		if len(parts) == 3 {
+			sidPattern, episodePattern = stremId, "%,"+parts[2]+",%"
 		}
+		args = []any{parts[0], sidPattern, parts[0], "%," + parts[1] + ",%", episodePattern}
 	} else {
-		args = make([]any, 0, 3)
 		query += query_list_hashes_by_stremid_from_torrent_stream + " UNION " + query_list_hashes_by_stremid_from_imdb_torrent
-		args = append(args, stremId, stremId+":%", stremId)
+		args = []any{stremId, stremId + ":%", stremId}
 	}
 
 	rows, err := db.Query(query, args...)
