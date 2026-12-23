@@ -230,71 +230,87 @@ func (c *StoreClient) GetMagnet(params *store.GetMagnetParams) (*store.GetMagnet
 	return data, nil
 }
 
-func (c *StoreClient) ListMagnets(params *store.ListMagnetsParams) (*store.ListMagnetsData, error) {
-	origLimit := params.Limit
-	origOffset := params.Offset
-
-	data := &store.ListMagnetsData{
-		Items:      []store.ListMagnetsDataItem{},
-		TotalItems: 0,
-	}
+// listPaginated reads up to limit items from offset, using fetchPage to read
+// one page at a time. Debrid-Link reports only the page count, so totalItems
+// is exact once the last page has been read; before that it is the upper bound.
+func listPaginated[T any](offset, limit int, fetchPage func(page, perPage int) (items []T, totalPages int, err error)) (items []T, totalItems int, err error) {
+	offset, limit = max(offset, 0), max(limit, 0)
+	perPage := LIST_SEEDBOX_TORRENTS_PER_PAGE_MAX
+	page := offset / perPage
+	offsetInPage := offset % perPage
 	totalPages := 0
+	totalItems = -1
+	items = []T{}
+	for {
+		pageItems, pages, err := fetchPage(page, perPage)
+		if err != nil {
+			return nil, 0, err
+		}
+		totalPages = pages
 
-	limit := LIST_SEEDBOX_TORRENTS_PER_PAGE_MAX
-	page := origOffset / limit
-	offsetInPage := origOffset % limit
-	remainingItems := origLimit
-	hasMore := true
-	for hasMore {
+		if totalPages == 0 {
+			totalItems = 0
+		} else if page == totalPages-1 {
+			totalItems = page*perPage + len(pageItems)
+		}
+		if len(pageItems) == 0 {
+			break
+		}
+
+		pageItems = pageItems[min(offsetInPage, len(pageItems)):]
+		offsetInPage = 0
+		pageItems = pageItems[:min(len(pageItems), limit-len(items))]
+		items = append(items, pageItems...)
+
+		page++
+		if page >= totalPages || len(items) >= limit {
+			break
+		}
+	}
+
+	if totalItems < 0 {
+		totalItems = totalPages * perPage
+	}
+	return items, totalItems, nil
+}
+
+func (c *StoreClient) ListMagnets(params *store.ListMagnetsParams) (*store.ListMagnetsData, error) {
+	torrents, totalItems, err := listPaginated(params.Offset, params.Limit, func(page, perPage int) ([]SeedboxTorrent, int, error) {
 		start := time.Now()
 		res, err := c.client.ListSeedboxTorrents(&ListSeedboxTorrentsParams{
 			Ctx:     params.Ctx,
-			PerPage: limit,
+			PerPage: perPage,
 			Page:    page,
 			IP:      params.ClientIP,
 		})
 		stats.Record(c.Name, "list_torz", time.Since(start), err != nil)
-		if err != nil {
-			return nil, err
-		}
-
-		resItems := res.Data.Value
-		totalPages = res.Data.Pagination.Pages
-		totalResItems := len(resItems)
-		if totalResItems == 0 {
-			break
-		}
-
-		if offsetInPage != 0 {
-			resItems = resItems[offsetInPage:]
-			totalResItems = len(resItems)
-			offsetInPage = 0
-		}
-
-		for _, t := range resItems[:min(totalResItems, remainingItems)] {
-			item := &store.ListMagnetsDataItem{
-				Id:      t.Id,
-				Hash:    t.HashString,
-				Name:    t.Name,
-				Size:    t.TotalSize,
-				Status:  store.MagnetStatusUnknown,
-				AddedAt: t.GetAddedAt(),
-			}
-			if t.DownloadPercent == 100 {
-				item.Status = store.MagnetStatusDownloaded
-			} else if t.DownloadPercent < 100 {
-				item.Status = store.MagnetStatusDownloading
-			}
-
-			data.Items = append(data.Items, *item)
-		}
-
-		page++
-		remainingItems -= totalResItems
-		hasMore = page < totalPages && remainingItems > 0
+		return res.Data.Value, res.Data.Pagination.Pages, err
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	data.TotalItems = totalPages * limit
+	data := &store.ListMagnetsData{
+		Items:      make([]store.ListMagnetsDataItem, 0, len(torrents)),
+		TotalItems: totalItems,
+	}
+	for _, t := range torrents {
+		item := store.ListMagnetsDataItem{
+			Id:      t.Id,
+			Hash:    t.HashString,
+			Name:    t.Name,
+			Size:    t.TotalSize,
+			Status:  store.MagnetStatusUnknown,
+			AddedAt: t.GetAddedAt(),
+		}
+		if t.DownloadPercent == 100 {
+			item.Status = store.MagnetStatusDownloaded
+		} else if t.DownloadPercent < 100 {
+			item.Status = store.MagnetStatusDownloading
+		}
+
+		data.Items = append(data.Items, item)
+	}
 
 	return data, nil
 }
@@ -321,80 +337,52 @@ func (c *StoreClient) GenerateLink(params *store.GenerateLinkParams) (*store.Gen
 }
 
 func (c *StoreClient) ListWebz(params *store.ListWebzParams) (*store.ListWebzData, error) {
-	origLimit := params.Limit
-	origOffset := params.Offset
-
-	data := &store.ListWebzData{
-		Items:      []store.ListWebzDataItem{},
-		TotalItems: 0,
-	}
-	totalPages := 0
-
-	limit := LIST_SEEDBOX_TORRENTS_PER_PAGE_MAX
-	page := origOffset / limit
-	offsetInPage := origOffset % limit
-	remainingItems := origLimit
-	hasMore := true
-	for hasMore {
+	links, totalItems, err := listPaginated(params.Offset, params.Limit, func(page, perPage int) ([]DownloaderLink, int, error) {
 		start := time.Now()
 		res, err := c.client.ListDownloaderLinks(&ListDownloaderLinksParams{
 			Ctx:     params.Ctx,
-			PerPage: limit,
+			PerPage: perPage,
 			Page:    page,
 			IP:      params.ClientIP,
 		})
 		stats.Record(c.Name, "list_webz", time.Since(start), err != nil)
-		if err != nil {
-			return nil, err
-		}
-
-		resItems := res.Data.Value
-		totalPages = res.Data.Pagination.Pages
-		totalResItems := len(resItems)
-		if totalResItems == 0 {
-			break
-		}
-
-		if offsetInPage != 0 {
-			resItems = resItems[offsetInPage:]
-			totalResItems = len(resItems)
-			offsetInPage = 0
-		}
-
-		for _, link := range resItems[:min(totalResItems, remainingItems)] {
-			item := store.ListWebzDataItem{
-				Id:      link.ID,
-				Hash:    "",
-				Name:    link.Name,
-				Size:    link.Size,
-				Status:  string(store.MagnetStatusUnknown),
-				AddedAt: link.GetAddedAt(),
-				Files:   []store.WebzFile{},
-			}
-			if link.IsProcessing {
-				item.Status = string(store.MagnetStatusProcessing)
-			} else if link.Expired {
-				item.Status = string(store.MagnetStatusInvalid)
-			} else if link.DownloadURL != "" {
-				item.Status = string(store.MagnetStatusDownloaded)
-				item.Files = append(item.Files, store.WebzFile{
-					Idx:  0,
-					Link: link.DownloadURL,
-					Name: link.Name,
-					Path: "/" + link.Name,
-					Size: link.Size,
-				})
-			}
-
-			data.Items = append(data.Items, item)
-		}
-
-		page++
-		remainingItems -= totalResItems
-		hasMore = page < totalPages && remainingItems > 0
+		return res.Data.Value, res.Data.Pagination.Pages, err
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	data.TotalItems = totalPages * limit
+	data := &store.ListWebzData{
+		Items:      make([]store.ListWebzDataItem, 0, len(links)),
+		TotalItems: totalItems,
+	}
+	for _, link := range links {
+		item := store.ListWebzDataItem{
+			Id:      link.ID,
+			Hash:    "",
+			Name:    link.Name,
+			Size:    link.Size,
+			Status:  string(store.MagnetStatusUnknown),
+			AddedAt: link.GetAddedAt(),
+			Files:   []store.WebzFile{},
+		}
+		if link.IsProcessing {
+			item.Status = string(store.MagnetStatusProcessing)
+		} else if link.Expired {
+			item.Status = string(store.MagnetStatusInvalid)
+		} else if link.DownloadURL != "" {
+			item.Status = string(store.MagnetStatusDownloaded)
+			item.Files = append(item.Files, store.WebzFile{
+				Idx:  0,
+				Link: link.DownloadURL,
+				Name: link.Name,
+				Path: "/" + link.Name,
+				Size: link.Size,
+			})
+		}
+
+		data.Items = append(data.Items, item)
+	}
 
 	return data, nil
 }

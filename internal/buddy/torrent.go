@@ -12,19 +12,16 @@ import (
 	tss "github.com/MunifTanjim/stremthru/internal/torrent_stream/torrent_stream_syncinfo"
 )
 
-var PullPeer, pullLocalOnly = func() (*peer.APIClient, bool) {
-	baseUrl := config.PullPeerURL
-	if baseUrl == "" {
-		baseUrl = config.PeerURL
-	}
-	localOnly := baseUrl == config.PullPeerURL
-	if baseUrl == "" {
-		return nil, localOnly
+var PullPeer = func() *peer.APIClient {
+	if config.PeerURL == "" {
+		return nil
 	}
 	return peer.NewAPIClient(&peer.APIClientConfig{
-		BaseURL: baseUrl,
-	}), localOnly
+		BaseURL: config.PeerURL,
+	})
 }()
+
+var pullLocalOnly bool
 
 var pullPeerLog = logger.Scoped("peer:pull")
 

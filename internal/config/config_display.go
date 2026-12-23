@@ -35,12 +35,10 @@ type ConfigDisplayTunnel struct {
 }
 
 type ConfigDisplayNetwork struct {
-	MachineIP   string            `json:"machine_ip"`
-	TunnelIPs   map[string]string `json:"tunnel_ips,omitempty"`
-	BuddyURL    string            `json:"buddy_url,omitempty"`
-	PeerURL     string            `json:"peer_url,omitempty"`
-	PeerFlags   string            `json:"peer_flags,omitempty"`
-	PullPeerURL string            `json:"pull_peer_url,omitempty"`
+	MachineIP string            `json:"machine_ip"`
+	TunnelIPs map[string]string `json:"tunnel_ips,omitempty"`
+	PeerURL   string            `json:"peer_url,omitempty"`
+	PeerFlags string            `json:"peer_flags,omitempty"`
 }
 
 type ConfigDisplayDatabase struct {
@@ -179,9 +177,6 @@ func BuildConfigDisplay(storeNames []string) ConfigDisplay {
 	}
 
 	data.Network.MachineIP = IP.GetMachineIP()
-	if HasBuddy {
-		data.Network.BuddyURL = BuddyURL
-	}
 	if HasPeer {
 		peerUrl, err := url.Parse(PeerURL)
 		if err == nil {
@@ -199,9 +194,6 @@ func BuildConfigDisplay(storeNames []string) ConfigDisplay {
 		if len(peerFlags) > 0 {
 			data.Network.PeerFlags = strings.Join(peerFlags, ",")
 		}
-	}
-	if PullPeerURL != "" {
-		data.Network.PullPeerURL = redactURI(PullPeerURL)
 	}
 	if !data.Tunnel.Disabled {
 		if tunnelIPs, err := IP.GetTunnelIPByProxyHost(); err == nil && len(tunnelIPs) > 0 {

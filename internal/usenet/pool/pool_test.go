@@ -602,3 +602,76 @@ func TestFetchSegment_NoProvidersConfigured(t *testing.T) {
 	require.Error(t, err, "Should return error when no providers configured")
 	assert.ErrorIs(t, err, ErrNoProvidersConfigured, "Should be ErrNoProvidersConfigured")
 }
+
+// blockingSegmentCache blocks Set for blockId until release is closed, and
+// closes setStarted when that Set starts.
+type blockingSegmentCache struct {
+	*mockSegmentCache
+	blockId    string
+	setStarted chan struct{}
+	release    chan struct{}
+}
+
+func (c *blockingSegmentCache) Set(messageId string, data SegmentData) {
+	if messageId == c.blockId {
+		close(c.setStarted)
+		<-c.release
+	}
+	c.mockSegmentCache.Set(messageId, data)
+}
+
+func TestFetchSegment_CacheWriteDoesNotHoldConnection(t *testing.T) {
+	firstId, secondId := "first@example.com", "second@example.com"
+	testData := []byte("Hello, this is test data")
+
+	server := nntptest.NewServer(t, "200 NNTP Service Ready")
+	setupServerWithSegment(t, server, firstId, testData)
+	setupServerWithSegment(t, server, secondId, testData)
+	server.Start(t)
+
+	cache := &blockingSegmentCache{
+		mockSegmentCache: newMockSegmentCache(),
+		blockId:          firstId,
+		setStarted:       make(chan struct{}),
+		release:          make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	releaseCache := func() { releaseOnce.Do(func() { close(cache.release) }) }
+	// One connection, so the second fetch must use the one the first used.
+	provider := nntptest.NewPool(t, server, &nntp.PoolConfig{MaxSize: 1})
+	// Registered after the pool, so it runs before the pool closes, which
+	// waits for the connection the blocked fetch holds.
+	t.Cleanup(releaseCache)
+	usenetPool := &Pool{
+		Log:          logger.Scoped("test/usenet/pool"),
+		providers:    []*providerPool{{Pool: provider, priority: 0, isBackup: false}},
+		segmentCache: cache,
+	}
+	ctx := t.Context()
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := usenetPool.fetchSegment(ctx, &nzb.Segment{MessageId: firstId, Bytes: int64(len(testData)), Number: 1}, []string{"alt.test"})
+		firstDone <- err
+	}()
+	select {
+	case <-cache.setStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first fetch did not reach the cache write")
+	}
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := usenetPool.fetchSegment(ctx, &nzb.Segment{MessageId: secondId, Bytes: int64(len(testData)), Number: 2}, []string{"alt.test"})
+		secondDone <- err
+	}()
+	select {
+	case err := <-secondDone:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("second fetch waited for the first fetch's cache write")
+	}
+
+	releaseCache()
+	require.NoError(t, <-firstDone)
+}

@@ -1,11 +1,17 @@
 package usenet_pool
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"io/fs"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/MunifTanjim/stremthru/internal/config"
 	"github.com/MunifTanjim/stremthru/internal/nntp"
 	"github.com/MunifTanjim/stremthru/internal/nntp/nntptest"
 	"github.com/MunifTanjim/stremthru/internal/usenet/nzb"
@@ -44,6 +50,14 @@ func createTestNZB(files ...nzb.File) *nzb.NZB {
 func createTestPool(t *testing.T, server *nntptest.Server) *Pool {
 	t.Helper()
 
+	return createTestPoolWithSize(t, server, 0)
+}
+
+// createTestPoolWithSize is createTestPool with maxSize connections to the
+// server, or the nntp default when maxSize is 0.
+func createTestPoolWithSize(t *testing.T, server *nntptest.Server, maxSize int32) *Pool {
+	t.Helper()
+
 	pool, err := NewPool(&Config{
 		Providers: []ProviderConfig{
 			{
@@ -52,6 +66,7 @@ func createTestPool(t *testing.T, server *nntptest.Server) *Pool {
 						Host: server.Host(),
 						Port: server.Port(),
 					},
+					MaxSize: maxSize,
 				},
 			},
 		},
@@ -63,6 +78,121 @@ func createTestPool(t *testing.T, server *nntptest.Server) *Pool {
 	})
 
 	return pool
+}
+
+// makeSegmentBytes returns size bytes that differ from segment to segment, so
+// a read served from the wrong segment fails the comparison. makeTestBytes
+// gives every segment the same bytes.
+func makeSegmentBytes(num, size int) []byte {
+	data := make([]byte, size)
+	for i := range data {
+		data[i] = byte(num*37 + i)
+	}
+	return data
+}
+
+// segmentedFile describes the test.bin that setupSegmentedFile serves.
+type segmentedFile struct {
+	segments    int                   // numbered 1..segments
+	segmentSize int                   // bytes per segment, 50 if zero
+	bufferSize  int64                 // SegmentBufferSize, 1 MB if zero
+	connections int32                 // connections to the server, the nntp default if zero
+	missing     []int                 // segment numbers that answer 430 No Such Article
+	delayed     map[int]time.Duration // segment numbers that answer late
+}
+
+// setupSegmentedFile serves sf as test.bin, with 8 connections per stream
+// whatever the environment sets.
+func setupSegmentedFile(t *testing.T, sf segmentedFile) (*UsenetFile, []byte, *nntptest.Server) {
+	t.Helper()
+
+	if sf.segmentSize == 0 {
+		sf.segmentSize = 50
+	}
+	if sf.bufferSize == 0 {
+		sf.bufferSize = 1 << 20
+	}
+
+	maxConnectionPerStream := config.Newz.MaxConnectionPerStream
+	config.Newz.MaxConnectionPerStream = 8
+	t.Cleanup(func() {
+		config.Newz.MaxConnectionPerStream = maxConnectionPerStream
+	})
+
+	totalSize := int64(sf.segments * sf.segmentSize)
+
+	server := nntptest.NewServer(t, "200 NNTP Service Ready")
+	server.SetResponse("GROUP alt.binaries.test", "211 1 1 1 alt.binaries.test")
+
+	data := make([]byte, 0, totalSize)
+	segments := make([]nzb.Segment, sf.segments)
+	for i := range sf.segments {
+		num := i + 1
+		messageId := fmt.Sprintf("msg%d@test", num)
+		segmentData := makeSegmentBytes(num, sf.segmentSize)
+		data = append(data, segmentData...)
+		segments[i] = nzb.Segment{MessageId: messageId, Bytes: int64(sf.segmentSize), Number: num}
+
+		if slices.Contains(sf.missing, num) {
+			setupServerArticleNotFound(server, messageId)
+			continue
+		}
+		yencData := encodeYenc(segmentData, "test.bin", num, sf.segments, totalSize, int64(i*sf.segmentSize)+1)
+		server.SetResponseWithDelay("BODY <"+messageId+">", sf.delayed[num], "222 0 <"+messageId+">", []string{string(yencData)})
+	}
+	server.Start(t)
+
+	uf := openTestFile(t, createTestPoolWithSize(t, server, sf.connections), segments, sf.bufferSize)
+	return uf, data, server
+}
+
+// openTestFile opens test.bin, made of segments, through pool. The file is
+// closed when the test ends.
+func openTestFile(t *testing.T, pool *Pool, segments []nzb.Segment, bufferSize int64) *UsenetFile {
+	t.Helper()
+
+	nzbDoc := createTestNZB(nzb.File{
+		Subject:  fmt.Sprintf(`Test - "test.bin" yEnc (1/%d)`, len(segments)),
+		Segments: segments,
+		Groups:   []string{"alt.binaries.test"},
+	})
+
+	ufs := NewUsenetFS(t.Context(), &UsenetFSConfig{
+		NZB:               nzbDoc,
+		Pool:              pool,
+		SegmentBufferSize: bufferSize,
+	})
+	f, err := ufs.Open("test.bin")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		f.Close()
+	})
+
+	uf, ok := f.(*UsenetFile)
+	require.True(t, ok)
+	return uf
+}
+
+// requireReadAt reads [from, to) with ReadAt calls of step bytes, and
+// compares each call with want, which is indexed by file offset.
+func requireReadAt(t *testing.T, uf *UsenetFile, want []byte, from, to, step int64) {
+	t.Helper()
+
+	buf := make([]byte, step)
+	for off := from; off < to; off += step {
+		n, err := uf.ReadAt(buf, off)
+		require.NoError(t, err, "offset %d", off)
+		require.Equal(t, want[off:off+step], buf[:n], "offset %d", off)
+	}
+}
+
+// waitForBody waits until the server got a BODY request for messageId.
+func waitForBody(t *testing.T, server *nntptest.Server, messageId string, msgAndArgs ...any) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		return countBodyRequests(server, messageId) > 0
+	}, 3*time.Second, 10*time.Millisecond, msgAndArgs...)
 }
 
 func TestUsenetFS_Open(t *testing.T) {
@@ -365,6 +495,29 @@ func TestUsenetFile_Read(t *testing.T) {
 		}
 
 		assert.Equal(t, originalData, result)
+	})
+
+	t.Run("ServesBytesBeforeAMissingArticle", func(t *testing.T) {
+		// Segment 8, bytes [350, 400), is missing. Segment 7 answers late,
+		// so the 430 always arrives first.
+		uf, data, _ := setupSegmentedFile(t, segmentedFile{
+			segments: 10,
+			missing:  []int{8},
+			delayed:  map[int]time.Duration{7: 300 * time.Millisecond},
+		})
+
+		buf := make([]byte, 10)
+		n, err := uf.Read(buf)
+		require.NoError(t, err)
+		require.Equal(t, data[:10], buf[:n])
+
+		rest, err := io.ReadAll(uf)
+		require.ErrorIs(t, err, ErrArticleNotFound)
+		require.Equal(t, data[10:350], rest)
+
+		// The error stays rather than turning into EOF.
+		_, err = uf.Read(buf)
+		require.ErrorIs(t, err, ErrArticleNotFound)
 	})
 }
 
@@ -686,5 +839,310 @@ func TestUsenetFile_ReadAt(t *testing.T) {
 		assert.False(t, cmds.HasCommand("BODY <msg2@test>"), "segment 2 should NOT be fetched")
 		assert.False(t, cmds.HasCommand("BODY <msg3@test>"), "segment 3 should NOT be fetched")
 		assert.True(t, cmds.HasCommand("BODY <msg4@test>"), "segment 4 should be fetched")
+	})
+
+	t.Run("SequentialReadAtFetchesEachSegmentOnce", func(t *testing.T) {
+		uf, data, server := setupSegmentedFile(t, segmentedFile{segments: 4})
+
+		requireReadAt(t, uf, data, 0, 200, 10)
+
+		// NewFileStream already fetched segment 1 once, to learn the file size.
+		assert.LessOrEqual(t, countBodyRequests(server, "msg1@test"), 2)
+		for _, messageId := range []string{"msg2@test", "msg3@test", "msg4@test"} {
+			assert.Equal(t, 1, countBodyRequests(server, messageId), messageId)
+		}
+	})
+
+	t.Run("SequentialReadAtReadsAhead", func(t *testing.T) {
+		uf, data, server := setupSegmentedFile(t, segmentedFile{segments: 12})
+
+		// The calls after the first one read two segments' worth, 100 bytes.
+		requireReadAt(t, uf, data, 0, 110, 10)
+
+		// The stream now reads ahead to the end of the file without further calls.
+		waitForBody(t, server, "msg12@test", "segment 12 should be fetched ahead of the reader")
+	})
+
+	t.Run("ReadAtReadAheadStaysWithinBufferSize", func(t *testing.T) {
+		// A 150-byte buffer holds three 50-byte segments.
+		uf, data, server := setupSegmentedFile(t, segmentedFile{segments: 12, bufferSize: 150})
+
+		requireReadAt(t, uf, data, 0, 110, 10)
+
+		// The reader has taken segment 3, and segments 4-6 fill the buffer.
+		waitForBody(t, server, "msg6@test", "segment 6 should be fetched ahead of the reader")
+		time.Sleep(200 * time.Millisecond)
+		assert.Zero(t, countBodyRequests(server, "msg7@test"), "segment 7 is beyond the buffer")
+	})
+
+	t.Run("HeaderReadsDoNotReadAhead", func(t *testing.T) {
+		uf, data, server := setupSegmentedFile(t, segmentedFile{segments: 12, segmentSize: 5000})
+
+		// Opening a 7z archive reads 4102 bytes at 0 to find the signature,
+		// then the 12-byte signature header at 0 and the 20-byte start
+		// header at 12 (sevenzip reader.go, findSignature and init).
+		for _, r := range []struct{ off, size int64 }{{0, 4102}, {0, 12}, {12, 20}} {
+			buf := make([]byte, r.size)
+			n, err := uf.ReadAt(buf, r.off)
+			require.NoError(t, err, "offset %d", r.off)
+			require.Equal(t, data[r.off:r.off+r.size], buf[:n], "offset %d", r.off)
+		}
+
+		time.Sleep(200 * time.Millisecond)
+		assert.Zero(t, countBodyRequests(server, "msg4@test"), "segment 4 should not be fetched")
+	})
+
+	t.Run("OneLargeReadAtDoesNotReadAhead", func(t *testing.T) {
+		uf, data, server := setupSegmentedFile(t, segmentedFile{segments: 12})
+
+		// 200 bytes is four segments, but in a single call.
+		buf := make([]byte, 200)
+		n, err := uf.ReadAt(buf, 0)
+		require.NoError(t, err)
+		require.Equal(t, data[:200], buf[:n])
+
+		time.Sleep(200 * time.Millisecond)
+		assert.Zero(t, countBodyRequests(server, "msg10@test"), "segment 10 should not be fetched")
+	})
+
+	t.Run("ReadAtServesBytesBeforeAMissingArticle", func(t *testing.T) {
+		// Segment 8, bytes [350, 400), is missing. Segment 7 answers late,
+		// so the 430 always arrives first.
+		uf, data, _ := setupSegmentedFile(t, segmentedFile{
+			segments: 10,
+			missing:  []int{8},
+			delayed:  map[int]time.Duration{7: 300 * time.Millisecond},
+		})
+
+		requireReadAt(t, uf, data, 0, 350, 10)
+
+		buf := make([]byte, 10)
+		_, err := uf.ReadAt(buf, 350)
+		require.ErrorIs(t, err, ErrArticleNotFound)
+
+		// The next call at that offset fails the same way.
+		_, err = uf.ReadAt(buf, 350)
+		require.ErrorIs(t, err, ErrArticleNotFound)
+	})
+
+	t.Run("ConcurrentReadAt", func(t *testing.T) {
+		// More connections than articles, so no fetch waits for one. This
+		// test checks the bytes. ReadAtRetriesAfterAnotherReaderCancelsASharedFetch
+		// covers a shared fetch that fails.
+		uf, data, _ := setupSegmentedFile(t, segmentedFile{segments: 12, connections: 16})
+
+		// Four overlapping sequential runs: [0, 300), [100, 400), [200, 500)
+		// and [300, 600).
+		var wg sync.WaitGroup
+		for g := range 4 {
+			wg.Go(func() {
+				buf := make([]byte, 10)
+				for off := int64(g * 100); off < int64(g*100+300); off += 10 {
+					n, err := uf.ReadAt(buf, off)
+					if !assert.NoError(t, err, "offset %d", off) {
+						return
+					}
+					assert.Equal(t, data[off:off+10], buf[:n], "offset %d", off)
+				}
+			})
+		}
+		wg.Wait()
+	})
+
+	t.Run("ReadAtRetriesAfterAnotherReaderCancelsASharedFetch", func(t *testing.T) {
+		// One connection. Segment 4 holds it for a while, so the next
+		// fetches wait for it.
+		uf, data, server := setupSegmentedFile(t, segmentedFile{
+			segments:    4,
+			connections: 1,
+			delayed:     map[int]time.Duration{4: 300 * time.Millisecond},
+		})
+		segments := uf.file.Segments
+		groups := uf.file.Groups
+
+		go uf.pool.fetchSegment(context.Background(), &segments[3], groups)
+		waitForBody(t, server, "msg4@test")
+
+		// Another reader starts the fetch of segment 2 on its own context.
+		otherCtx, cancelOther := context.WithCancel(context.Background())
+		defer cancelOther()
+		go uf.pool.fetchSegment(otherCtx, &segments[1], groups)
+		time.Sleep(50 * time.Millisecond)
+
+		// This call needs segment 2, so it joins the other reader's fetch.
+		done := make(chan error, 1)
+		buf := make([]byte, 100)
+		go func() {
+			_, err := uf.ReadAt(buf, 0)
+			done <- err
+		}()
+		time.Sleep(50 * time.Millisecond)
+
+		// The shared fetch fails with context.Canceled for this call too.
+		cancelOther()
+
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+			assert.Equal(t, data[0:100], buf)
+		case <-time.After(5 * time.Second):
+			t.Fatal("ReadAt did not return")
+		}
+	})
+
+	t.Run("ReadAtDoesNotKeepACursorAtTheEndOfTheFile", func(t *testing.T) {
+		uf, data, _ := setupSegmentedFile(t, segmentedFile{segments: 4})
+
+		buf := make([]byte, 10)
+		for off := int64(0); off < 200; off += 10 {
+			n, err := uf.ReadAt(buf, off)
+			require.NoError(t, err, "offset %d", off)
+			require.Equal(t, data[off:off+10], buf[:n], "offset %d", off)
+			if off < 190 {
+				require.NotNil(t, uf.ra, "offset %d", off)
+			}
+		}
+		assert.Nil(t, uf.ra)
+	})
+
+	t.Run("CloseDoesNotWaitForReadAt", func(t *testing.T) {
+		// Segment 3 holds bytes [100, 150) and answers late.
+		uf, data, server := setupSegmentedFile(t, segmentedFile{
+			segments: 4,
+			delayed:  map[int]time.Duration{3: time.Second},
+		})
+
+		// Read [0, 100), so the next call at 100 continues where these
+		// ended, and the read-ahead has already asked for segment 3.
+		requireReadAt(t, uf, data, 0, 100, 10)
+		waitForBody(t, server, "msg3@test")
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := uf.ReadAt(make([]byte, 10), 100)
+			done <- err
+		}()
+		// Let the call start waiting for segment 3. Had Close come first,
+		// the call would still have to fail at once.
+		time.Sleep(100 * time.Millisecond)
+
+		start := time.Now()
+		require.NoError(t, uf.Close())
+		assert.Less(t, time.Since(start), 500*time.Millisecond, "Close should not wait for the ReadAt call")
+
+		select {
+		case err := <-done:
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, io.EOF)
+			assert.Less(t, time.Since(start), 500*time.Millisecond, "the ReadAt call should not wait for segment 3 after Close")
+		case <-time.After(5 * time.Second):
+			t.Fatal("ReadAt did not return after Close")
+		}
+
+		_, err := uf.ReadAt(make([]byte, 10), 0)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, io.EOF)
+	})
+
+	t.Run("ReadAtLocatesEachCallForDuplicateSegmentNumbers", func(t *testing.T) {
+		// Part 2 was posted twice, so the NZB lists segment number 2 twice.
+		server := nntptest.NewServer(t, "200 NNTP Service Ready")
+		server.SetResponse("GROUP alt.binaries.test", "211 1 1 1 alt.binaries.test")
+
+		parts := [][]byte{makeSegmentBytes(1, 50), makeSegmentBytes(2, 50), makeSegmentBytes(3, 50)}
+		data := slices.Concat(parts...)
+		for _, seg := range []struct {
+			messageId string
+			part      int
+		}{{"msg1@test", 1}, {"msg2@test", 2}, {"msg2b@test", 2}, {"msg3@test", 3}} {
+			yencData := encodeYenc(parts[seg.part-1], "test.bin", seg.part, 3, 150, int64(seg.part-1)*50+1)
+			server.SetResponse("BODY <"+seg.messageId+">", "222 0 <"+seg.messageId+">", []string{string(yencData)})
+		}
+		server.Start(t)
+
+		uf := openTestFile(t, createTestPool(t, server), []nzb.Segment{
+			{MessageId: "msg1@test", Bytes: 50, Number: 1},
+			{MessageId: "msg2@test", Bytes: 50, Number: 2},
+			{MessageId: "msg2b@test", Bytes: 50, Number: 2},
+			{MessageId: "msg3@test", Bytes: 50, Number: 3},
+		}, 0)
+
+		// A stream running from offset 0 would serve part 2 twice.
+		requireReadAt(t, uf, data, 0, 150, 10)
+
+		// After Close, a call fails rather than reporting the end of the file.
+		require.NoError(t, uf.Close())
+		_, err := uf.ReadAt(make([]byte, 10), 0)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, io.EOF)
+	})
+
+	t.Run("ReadAtFallsBackWhenASegmentBodyDoesNotMatchItsRange", func(t *testing.T) {
+		// Segment 1's "=ypart" line claims bytes [0, 40000), but its body
+		// decodes to 50000 bytes, as its "=yend size" says. The header is
+		// read from the first 32 KB, before the trailer, so the segment's
+		// range comes from "=ypart". A stream per call locates every offset
+		// by those ranges, so bytes [40000, 50000) come from segment 2.
+		const size = 40000
+		server := nntptest.NewServer(t, "200 NNTP Service Ready")
+		server.SetResponse("GROUP alt.binaries.test", "211 1 1 1 alt.binaries.test")
+
+		parts := [][]byte{makeSegmentBytes(1, size+10000), makeSegmentBytes(2, size), makeSegmentBytes(3, size)}
+		for i, part := range parts {
+			messageId := fmt.Sprintf("msg%d@test", i+1)
+			yencData := string(encodeYenc(part, "test.bin", i+1, 3, 3*size, int64(i*size)+1))
+			if i == 0 {
+				require.Contains(t, yencData, "end=50000")
+				yencData = strings.Replace(yencData, "end=50000", "end=40000", 1)
+			}
+			server.SetResponse("BODY <"+messageId+">", "222 0 <"+messageId+">", []string{yencData})
+		}
+		server.Start(t)
+
+		uf := openTestFile(t, createTestPool(t, server), []nzb.Segment{
+			{MessageId: "msg1@test", Bytes: size, Number: 1},
+			{MessageId: "msg2@test", Bytes: size, Number: 2},
+			{MessageId: "msg3@test", Bytes: size, Number: 3},
+		}, 0)
+
+		want := slices.Concat(parts[0][:size], parts[1], parts[2])
+		requireReadAt(t, uf, want, 0, 3*size, 1000)
+	})
+
+	t.Run("ReadAtFallsBackWhenSegmentRangesDoNotJoin", func(t *testing.T) {
+		// Segment 2's yEnc range starts at 60, not 50, so no segment holds
+		// bytes [50, 60), although the numbers run 1..3.
+		server := nntptest.NewServer(t, "200 NNTP Service Ready")
+		server.SetResponse("GROUP alt.binaries.test", "211 1 1 1 alt.binaries.test")
+
+		parts := [][]byte{makeSegmentBytes(1, 50), makeSegmentBytes(2, 50), makeSegmentBytes(3, 50)}
+		begins := []int64{1, 61, 111}
+		for i, part := range parts {
+			messageId := fmt.Sprintf("msg%d@test", i+1)
+			yencData := encodeYenc(part, "test.bin", i+1, 3, 160, begins[i])
+			server.SetResponse("BODY <"+messageId+">", "222 0 <"+messageId+">", []string{string(yencData)})
+		}
+		server.Start(t)
+
+		uf := openTestFile(t, createTestPool(t, server), []nzb.Segment{
+			{MessageId: "msg1@test", Bytes: 50, Number: 1},
+			{MessageId: "msg2@test", Bytes: 50, Number: 2},
+			{MessageId: "msg3@test", Bytes: 50, Number: 3},
+		}, 0)
+
+		requireReadAt(t, uf, parts[0], 0, 50, 10)
+
+		// A stream running on from offset 0 would serve segment 2's first
+		// bytes here. A call located on its own finds no segment.
+		buf := make([]byte, 10)
+		_, err := uf.ReadAt(buf, 50)
+		require.Error(t, err)
+
+		for off := int64(60); off < 160; off += 10 {
+			n, err := uf.ReadAt(buf, off)
+			require.NoError(t, err, "offset %d", off)
+			part := parts[1+(off-60)/50]
+			require.Equal(t, part[(off-60)%50:][:10], buf[:n], "offset %d", off)
+		}
 	})
 }

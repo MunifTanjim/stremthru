@@ -19,7 +19,7 @@ func handleConfigure(w http.ResponseWriter, r *http.Request) {
 
 	isAuthed := false
 	if cookie, err := stremio_shared.GetAdminCookieValue(w, r); err == nil && !cookie.IsExpired {
-		isAuthed = config.Auth.GetPassword(cookie.User()) == cookie.Pass()
+		isAuthed = cookie.IsAuthed()
 	}
 
 	ud, err := getUserData(r, isAuthed)

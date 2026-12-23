@@ -3,7 +3,9 @@ package shared
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -208,13 +210,21 @@ func CreateProxyLink(r *http.Request, link string, headers map[string]string, tu
 		encodedToken = token
 	}
 
-	pLink := ExtractRequestBaseURL(r).JoinPath("/v0/proxy", encodedToken)
-
 	if filename == "" {
 		filename, _, _ = strings.Cut(filepath.Base(link), "?")
 	}
-	if filename != "" {
-		pLink = pLink.JoinPath(filename)
+
+	var pLink *url.URL
+	switch {
+	case filename == "":
+		pLink = ExtractRequestBaseURL(r).JoinPath("/v0/proxy", encodedToken)
+	case strings.IndexByte(filename, '%') == -1:
+		// same as joining the filename after the token, because the token
+		// (base64 or JWT) has no '%' and no '.' or '..' path segment
+		pLink = ExtractRequestBaseURL(r).JoinPath("/v0/proxy", encodedToken, filename)
+	default:
+		// an invalid escape in filename makes its JoinPath a no-op
+		pLink = ExtractRequestBaseURL(r).JoinPath("/v0/proxy", encodedToken).JoinPath(filename)
 	}
 
 	return pLink.String(), nil
@@ -291,6 +301,9 @@ func getUserCredsFromJWT(t *jwt.Token) (user, password string, err error) {
 		return "", "", err
 	}
 	password = config.Auth.GetPassword(user)
+	if password == "" {
+		return "", "", fmt.Errorf("%w: unknown subject", jwt.ErrTokenInvalidClaims)
+	}
 	return user, password, nil
 }
 
@@ -309,7 +322,7 @@ func UnwrapProxyLinkToken(encodedToken string) (user string, link string, header
 			return "", "", nil, "", err
 		}
 		user, pass, _ := strings.Cut(proxyLink.User, ":")
-		if pass != config.Auth.GetPassword(user) {
+		if pass == "" || pass != config.Auth.GetPassword(user) {
 			err := core.NewAPIError("unauthorized")
 			err.StatusCode = http.StatusUnauthorized
 			return "", "", nil, "", err

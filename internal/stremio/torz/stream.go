@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MunifTanjim/go-ptt"
 	"github.com/MunifTanjim/stremthru/core"
 	"github.com/MunifTanjim/stremthru/internal/anidb"
 	"github.com/MunifTanjim/stremthru/internal/buddy"
@@ -31,6 +32,7 @@ import (
 )
 
 var streamTemplate = stremio_transformer.StreamTemplateDefault
+var streamTemplateForStores = stremio_transformer.NewStreamTemplateForStores(streamTemplate)
 var torzLazyPull = config.Stremio.Torz.LazyPull
 
 type WrappedStream struct {
@@ -68,9 +70,15 @@ type indexerSearchQueryMeta struct {
 	season, ep int
 }
 
-func (m *indexerSearchQueryMeta) MatchesTitle(parsedTitle string, normalizer *util.StringNormalizer) bool {
-	for _, title := range m.titles {
-		if util.MaxLevenshteinDistance(5, parsedTitle, title, normalizer) {
+// matchesTitle reports whether parsedTitle is close to any of the query
+// titles, given already normalized with normalizer.
+func matchesTitle(normalizedTitles []string, parsedTitle string, normalizer *util.StringNormalizer) bool {
+	if len(normalizedTitles) == 0 {
+		return false
+	}
+	normalizedParsedTitle := normalizer.Normalize(parsedTitle)
+	for _, title := range normalizedTitles {
+		if util.LevenshteinDistanceNormalized(normalizedParsedTitle, title) < 5 {
 			return true
 		}
 	}
@@ -314,6 +322,10 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 	}
 
 	strn := util.NewStringNormalizer()
+	normalizedTitles := make([]string, len(queryMeta.titles))
+	for i, title := range queryMeta.titles {
+		normalizedTitles[i] = strn.Normalize(title)
+	}
 	tInfosToUpsert := []torrent_info.TorrentItem{}
 	wrappedStreams := []WrappedStream{}
 	for i, items := range results {
@@ -324,12 +336,14 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 				continue
 			}
 
+			var titlePttr *ptt.Result
 			if !is_exact {
 				pttr, err := util.ParseTorrentTitle(item.Title)
 				if err != nil {
 					continue
 				}
-				if !queryMeta.MatchesTitle(pttr.Title, strn) {
+				titlePttr = pttr
+				if !matchesTitle(normalizedTitles, pttr.Title, strn) {
 					continue
 				}
 				if nsid.IsSeries() {
@@ -452,9 +466,13 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 			}
 			tInfosToUpsert = append(tInfosToUpsert, tInfo)
 
-			pttr, err := util.ParseTorrentTitle(tInfo.TorrentTitle)
-			if err != nil {
-				return nil, nil, err
+			pttr := titlePttr
+			if pttr == nil {
+				var err error
+				pttr, err = util.ParseTorrentTitle(tInfo.TorrentTitle)
+				if err != nil {
+					return nil, nil, err
+				}
 			}
 
 			data := &stremio_transformer.StreamExtractorResult{
@@ -849,6 +867,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 			cachedStreams = append(cachedStreams, *stream)
 		} else if !ud.CachedOnly {
 			stores := ud.GetStores()
+			var descriptionMemo stremio_transformer.StreamTemplateDescriptionMemo
 			for i := range stores {
 				s := &stores[i]
 				storeName := s.Store.GetName()
@@ -864,7 +883,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				wStream.R.Store.Code = strings.ToUpper(string(storeCode))
 				wStream.R.Store.Name = string(storeName)
 				wStream.R.Store.IsProxied = ctx.IsProxyAuthorized && config.StoreContentProxy.IsEnabled(string(storeName))
-				stream, err := streamTemplate.Execute(&origStream, wStream.R)
+				stream, err := streamTemplateForStores.Execute(&origStream, wStream.R, &descriptionMemo)
 				if err != nil {
 					SendError(w, r, err)
 					return

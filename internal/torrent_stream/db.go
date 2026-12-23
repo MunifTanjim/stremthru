@@ -109,7 +109,34 @@ func (files *Files) Scan(value any) error {
 	if len(*files) == 1 && (*files)[0].Path == "" {
 		*files = (*files)[:0]
 	}
+	files.clip()
 	return nil
+}
+
+// json.Unmarshal grows slices geometrically, and cached values keep the whole
+// backing array. Copy into slices of the exact length.
+func (files *Files) clip() {
+	if len(*files) > 0 && cap(*files) > len(*files) {
+		*files = slices.Clone(*files)
+	}
+	for i := range *files {
+		mi := (*files)[i].MediaInfo
+		if mi == nil {
+			continue
+		}
+		mi.Audio = clipSlice(mi.Audio)
+		mi.Subtitle = clipSlice(mi.Subtitle)
+	}
+}
+
+func clipSlice[S ~[]E, E any](s S) S {
+	if cap(s) == len(s) {
+		return s
+	}
+	if len(s) == 0 {
+		return nil
+	}
+	return slices.Clone(s)
 }
 
 func _hasActualPath(f store.MagnetFile) bool {
@@ -451,9 +478,6 @@ var record_streams_query_before_values = fmt.Sprintf(
 )
 var record_streams_query_values_placeholder = fmt.Sprintf("(%s)", util.RepeatJoin("?", 9, ","))
 
-var query_record_cond_new_source_is_dht_or_tor = fmt.Sprintf(
-	`EXCLUDED.%s IN ('dht','tor')`, Column.Source,
-)
 var query_record_cond_old_source_is_not_dht_or_tor = fmt.Sprintf(
 	`ts.%s NOT IN ('dht','tor')`, Column.Source,
 )
@@ -485,8 +509,10 @@ var query_record_cond_should_update_mi = fmt.Sprintf(
 	Column.MediaInfo, Column.MediaInfo, Column.MediaInfo, Column.MediaInfo,
 )
 var query_record_cond_should_update_src = fmt.Sprintf(
-	`((%s OR %s) AND (EXCLUDED.%s != 'mfn' OR ts.%s = 'mfn') AND EXCLUDED.%s != '')`,
-	query_record_cond_new_source_is_dht_or_tor, query_record_cond_old_source_is_not_dht_or_tor,
+	`(ts.%s != EXCLUDED.%s AND EXCLUDED.%s != '' AND (EXCLUDED.%s = 'dht' OR (EXCLUDED.%s = 'tor' AND ts.%s != 'dht') OR ts.%s IN ('', 'mfn')))`,
+	Column.Source, Column.Source,
+	Column.Source,
+	Column.Source,
 	Column.Source, Column.Source,
 	Column.Source,
 )
@@ -532,6 +558,13 @@ type prevRecordData struct {
 	Fingerprint uint64
 }
 
+// The cache only needs to identify a row, so it is keyed by a 128-bit hash of
+// "hash:path" instead of the full string.
+func prevRecordCacheKey(key string) string {
+	b := xxh3.HashString128(key).Bytes()
+	return string(b[:])
+}
+
 var prevRecordCache = cache.NewLRUCache[prevRecordData](&cache.CacheConfig{
 	Name:     "torrent_stream:prev_record",
 	Lifetime: 4 * time.Hour,
@@ -559,7 +592,8 @@ func Record(items []InsertData, discardIdx bool) error {
 		args := make([]any, 0, count*9)
 		for i := range cItems {
 			item := &cItems[i]
-			if !strings.HasPrefix(item.Path, "/") {
+			if !strings.HasPrefix(item.Path, "/") || item.Source == "mfn" {
+				count--
 				continue
 			}
 
@@ -583,7 +617,7 @@ func Record(items []InsertData, discardIdx bool) error {
 				fpBuf.WriteString(strconv.FormatBool(item.MediaInfo != nil))
 				fingerprint := xxh3.Hash(fpBuf.Bytes())
 				var prev prevRecordData
-				if prevRecordCache.Get(key, &prev) && (prev.Source == item.Source || prev.Source == "dht" || prev.Source == "tor" || prev.Fingerprint == fingerprint) {
+				if prevRecordCache.Get(prevRecordCacheKey(key), &prev) && (prev.Source == item.Source || prev.Source == "dht" || prev.Source == "tor" || prev.Fingerprint == fingerprint) {
 					writeCacheHitCount.Add(1)
 					count--
 					continue
@@ -617,7 +651,7 @@ func Record(items []InsertData, discardIdx bool) error {
 			log.Debug("recorded torrent stream", "count", count)
 			invalidatedHashes := util.NewSet[string]()
 			for key, data := range recordDataByKey {
-				prevRecordCache.Add(key, data)
+				prevRecordCache.Add(prevRecordCacheKey(key), data)
 				hash, _, _ := strings.Cut(key, ":")
 				if !invalidatedHashes.Has(hash) {
 					filesByHashCache.Remove(hash)

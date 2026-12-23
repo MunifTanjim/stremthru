@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 
 	"github.com/MunifTanjim/stremthru/internal/config"
@@ -47,6 +48,11 @@ type FileStream struct {
 	avgSegmentSize   int64
 	segmentSizeRatio float64
 
+	// estimatedEnds holds, for each segment, the estimated file offset it
+	// ends at, see estimateSegmentIndex. Built on the first search.
+	estimatedEnds     []int64
+	estimatedEndsOnce sync.Once
+
 	pool       *Pool
 	bufferSize int64
 
@@ -57,7 +63,34 @@ type FileStream struct {
 	position int64
 	stream   *SegmentsStream
 
+	// ReadAt state, see readAtCursor. ReadAt never takes mu.
+	raMu     sync.Mutex
+	ra       *readAtCursor // parked between calls, nil while a call holds it
+	raClosed bool
+
 	closed bool
+}
+
+// readAtCursor is the SegmentsStream of an earlier ReadAt call, kept open
+// while calls stay sequential. The 7z reader reads stored entries through an
+// unbuffered io.SectionReader, so each 32 KB read of an HTTP response is one
+// ReadAt here. A stream per call keeps about two segments in flight and
+// re-reads the current segment from the segment cache on every call.
+//
+// A cursor's stream checks that every segment continues the bytes before
+// it, so it serves only bytes at their file offsets. When a check fails, or
+// the stream ends before the end of the file, that call is served the way a
+// stream per call serves it.
+//
+// A FileStream parks one cursor. Two sequential readers that interleave
+// ReadAt calls on one FileStream close each other's cursor on every call,
+// and lose its read-ahead. The 7z reader reads each volume from one
+// goroutine, so it does not do this.
+type readAtCursor struct {
+	stream *SegmentsStream
+	pos    int64 // file offset of the stream's next byte
+	seq    int64 // bytes served to calls that continued where the last call ended
+	budget int64 // read-ahead budget given to the stream so far
 }
 
 func NewFileStream(
@@ -66,15 +99,25 @@ func NewFileStream(
 	file *nzb.File,
 	bufferSize int64,
 ) (*FileStream, error) {
-	if bufferSize <= 0 {
-		bufferSize = config.Newz.StreamBufferSize
-	}
-
 	firstSegment, err := pool.fetchFirstSegment(ctx, file)
 	if err != nil {
 		return nil, err
 	}
-	fileSize := firstSegment.FileSize
+	return newFileStream(ctx, pool, file, bufferSize, firstSegment.FileSize), nil
+}
+
+// newFileStream is NewFileStream for a file whose size, from the yEnc header
+// of any of its segments, the caller has already.
+func newFileStream(
+	ctx context.Context,
+	pool *Pool,
+	file *nzb.File,
+	bufferSize int64,
+	fileSize int64,
+) *FileStream {
+	if bufferSize <= 0 {
+		bufferSize = config.Newz.StreamBufferSize
+	}
 
 	fileLog.Trace("file stream - created", "segment_count", file.SegmentCount(), "file_size", fileSize, "buffer_size", bufferSize)
 
@@ -101,7 +144,7 @@ func NewFileStream(
 
 		ctx:    ctx,
 		cancel: cancel,
-	}, nil
+	}
 }
 
 func (s *FileStream) Read(p []byte) (n int, err error) {
@@ -117,7 +160,7 @@ func (s *FileStream) Read(p []byte) (n int, err error) {
 	}
 
 	if s.stream == nil {
-		stream, err := s.createSegmentsStream(s.position, s.bufferSize)
+		stream, err := s.createSegmentsStream(s.position, s.bufferSize, false)
 		if err != nil {
 			return 0, err
 		}
@@ -133,16 +176,131 @@ func (s *FileStream) ReadAt(p []byte, off int64) (n int, err error) {
 	if off < 0 || off >= s.fileSize {
 		return 0, io.EOF
 	}
-
-	// Use at least the requested read size as buffer, plus one extra segment for overhead
-	bufferSize := int64(len(p)) + s.avgSegmentSize
-	stream, err := s.createSegmentsStream(off, bufferSize)
-	if err != nil {
+	if err := s.ctx.Err(); err != nil {
 		return 0, err
+	}
+
+	cursor, reused, err := s.takeReadAtCursor(off, s.readAtBudget(len(p)))
+	if err == nil {
+		n, err = io.ReadFull(cursor.stream, p)
+		cursor.pos += int64(n)
+		if reused {
+			cursor.seq += int64(n)
+		}
+		if err == nil {
+			s.parkReadAtCursor(cursor)
+			return n, nil
+		}
+		cursor.stream.Close()
+	}
+
+	if ctxErr := s.ctx.Err(); ctxErr != nil {
+		return n, ctxErr
+	}
+	if off+int64(n) >= s.fileSize && !errors.Is(err, errSegmentOffset) {
+		// The call ran into the end of the file.
+		return n, err
+	}
+	if readAtFallsBack(err) {
+		return s.readAtOnce(p, off)
+	}
+	return n, err
+}
+
+// readAtFallsBack reports whether a ReadAt call whose cursor failed with err
+// is served again the way a stream per call serves it: the stream stopped
+// matching file offsets, ended early, as it does for an NZB that lacks its
+// last parts, or got another reader's cancellation. The pool shares a fetch
+// of one article between readers, on the context of the reader that started
+// it, so a reader that closes its stream can cancel a fetch that another one
+// is waiting for.
+func readAtFallsBack(err error) bool {
+	return errors.Is(err, errSegmentOffset) || err == io.EOF || err == io.ErrUnexpectedEOF || errors.Is(err, context.Canceled)
+}
+
+// readAtOnce serves one ReadAt call from a stream of its own, located with
+// interpolationSearch. A stream that runs on past a duplicate or missing part
+// no longer matches file offsets, while a stream located for each call does.
+func (s *FileStream) readAtOnce(p []byte, off int64) (int, error) {
+	stream, err := s.createSegmentsStream(off, s.readAtBudget(len(p)), false)
+	if err != nil {
+		return 0, s.ctxErrOr(err)
 	}
 	defer stream.Close()
 
-	return io.ReadFull(stream, p)
+	n, err := io.ReadFull(stream, p)
+	if err != nil {
+		return n, s.ctxErrOr(err)
+	}
+	return n, nil
+}
+
+// readAtBudget is the read-ahead budget for a ReadAt call of size bytes: at
+// least the requested read size, plus one extra segment for overhead.
+func (s *FileStream) readAtBudget(size int) int64 {
+	return int64(size) + s.avgSegmentSize
+}
+
+// ctxErrOr returns the FileStream's context error if it is done, else err.
+func (s *FileStream) ctxErrOr(err error) error {
+	if ctxErr := s.ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
+// takeReadAtCursor returns the parked cursor if it stands at off, otherwise a
+// new cursor at off, and whether the cursor continues an earlier call. The
+// caller owns the cursor until it parks or closes it, so concurrent ReadAt
+// calls never share a stream, and no lock is held while a call waits on a
+// provider.
+func (s *FileStream) takeReadAtCursor(off, budget int64) (*readAtCursor, bool, error) {
+	s.raMu.Lock()
+	if s.raClosed {
+		s.raMu.Unlock()
+		return nil, false, errors.New("file stream is closed")
+	}
+	cursor := s.ra
+	s.ra = nil
+	s.raMu.Unlock()
+
+	if cursor != nil {
+		if cursor.pos == off {
+			// A larger call gets the budget a stream of its own would get.
+			if budget > cursor.budget {
+				cursor.stream.addBufferSpace(budget - cursor.budget)
+				cursor.budget = budget
+			}
+			return cursor, true, nil
+		}
+		cursor.stream.Close()
+	}
+
+	stream, err := s.createSegmentsStream(off, budget, true)
+	if err != nil {
+		return nil, false, err
+	}
+	return &readAtCursor{stream: stream, pos: off, budget: budget}, false, nil
+}
+
+// parkReadAtCursor keeps the cursor for the next ReadAt call. Once calls that
+// continue where the last one ended have read two average segments from a
+// cursor, its read-ahead grows to the stream buffer size, as Read's does.
+func (s *FileStream) parkReadAtCursor(cursor *readAtCursor) {
+	s.raMu.Lock()
+	// A cursor at the end of the file has nothing more to serve.
+	if s.raClosed || s.ra != nil || cursor.pos >= s.fileSize {
+		s.raMu.Unlock()
+		cursor.stream.Close()
+		return
+	}
+	// Grow only a cursor that is kept, so a closed one never starts fetches.
+	if cursor.budget < s.bufferSize && cursor.seq >= 2*s.avgSegmentSize {
+		cursor.stream.addBufferSpace(s.bufferSize - cursor.budget)
+		cursor.budget = s.bufferSize
+	}
+	s.ra = cursor
+	s.raMu.Unlock()
 }
 
 func (s *FileStream) Seek(offset int64, whence int) (int64, error) {
@@ -196,33 +354,56 @@ func (s *FileStream) Close() error {
 
 	s.closed = true
 
+	// Close ReadAt before cancelling, so a call that starts now gets an
+	// error rather than a cancelled stream. A call that already holds a
+	// cursor closes it itself.
+	s.raMu.Lock()
+	s.raClosed = true
+	cursor := s.ra
+	s.ra = nil
+	s.raMu.Unlock()
+
 	s.cancel()
+
+	if cursor != nil {
+		cursor.stream.Close()
+	}
+
 	if s.stream != nil {
 		return s.stream.Close()
 	}
 	return nil
 }
 
-func (s *FileStream) createSegmentsStream(startPos int64, bufferSize int64) (*SegmentsStream, error) {
+// createSegmentsStream starts a stream at startPos. With checkOffsets, the
+// stream fails with errSegmentOffset when a segment does not continue the
+// bytes before it.
+func (s *FileStream) createSegmentsStream(startPos int64, bufferSize int64, checkOffsets bool) (*SegmentsStream, error) {
 	fileLog.Trace("create segments stream - start", "position", startPos)
 
-	if startPos == 0 {
-		return NewSegmentsStream(s.ctx, s.pool, s.file.Segments, s.file.Groups, bufferSize), nil
+	idx, start := 0, int64(0)
+	if startPos != 0 {
+		result, err := s.interpolationSearch(startPos)
+		if err != nil {
+			return nil, fmt.Errorf("failed to find segment for position %d: %w", startPos, err)
+		}
+
+		if logEnabled(logger.LevelTrace) {
+			fileLog.Trace("create segments stream - found segment", "segment_idx", result.SegmentIndex, "byte_range", fmt.Sprintf("[%d, %d)", result.ByteRange.Start, result.ByteRange.End))
+		}
+
+		idx, start = result.SegmentIndex, result.ByteRange.Start
 	}
 
-	result, err := s.interpolationSearch(startPos)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find segment for position %d: %w", startPos, err)
+	stream := NewSegmentsStream(s.ctx, s.pool, s.file.Segments[idx:], s.file.Groups, bufferSize)
+	if checkOffsets {
+		stream.checkSegmentOffsets(start)
 	}
 
-	fileLog.Trace("create segments stream - found segment", "segment_idx", result.SegmentIndex, "byte_range", fmt.Sprintf("[%d, %d)", result.ByteRange.Start, result.ByteRange.End))
-
-	stream := NewSegmentsStream(s.ctx, s.pool, s.file.Segments[result.SegmentIndex:], s.file.Groups, bufferSize)
-
-	skipBytes := startPos - result.ByteRange.Start
+	skipBytes := startPos - start
 	if skipBytes > 0 {
 		fileLog.Trace("create segments stream - skipping bytes", "skip_bytes", skipBytes)
-		if _, err := io.CopyN(io.Discard, stream, skipBytes); err != nil {
+		if _, err := stream.discard(skipBytes); err != nil {
 			if err == io.EOF {
 				return stream, nil
 			}
@@ -245,25 +426,49 @@ func (s *FileStream) getSegmentByteRange(ctx context.Context, index int) (ByteRa
 	}
 
 	byteRange := data.ByteRange
-	fileLog.Trace("file stream - segment byte range", "segment_num", segment.Number, "byte_range", fmt.Sprintf("[%d, %d)", byteRange.Start, byteRange.End))
+	if logEnabled(logger.LevelTrace) {
+		fileLog.Trace("file stream - segment byte range", "segment_num", segment.Number, "byte_range", fmt.Sprintf("[%d, %d)", byteRange.Start, byteRange.End))
+	}
 
 	return byteRange, nil
 }
 
+// estimateSegmentIndex returns the first segment with a positive size whose
+// estimated decoded range ends past targetByte, or the last segment if none
+// does. A segment's decoded size is estimated from its encoded size.
 func (s *FileStream) estimateSegmentIndex(targetByte int64) int {
-	var offset int64
-	for i := range s.file.Segments {
-		segBytes := s.file.Segments[i].Bytes
-		if segBytes <= 0 {
-			continue
+	if targetByte < 0 {
+		for i := range s.file.Segments {
+			if s.file.Segments[i].Bytes > 0 {
+				return i
+			}
 		}
-		estimatedDecodedBytes := int64(float64(segBytes) * s.segmentSizeRatio)
-		if targetByte < offset+estimatedDecodedBytes {
-			return i
-		}
-		offset += estimatedDecodedBytes
+		return len(s.file.Segments) - 1
 	}
-	return len(s.file.Segments) - 1
+
+	// The estimated ends do not decrease, and the first one past a
+	// non-negative targetByte belongs to a segment that adds to them, so to
+	// one with a positive size.
+	ends := s.segmentEstimatedEnds()
+	if i, _ := slices.BinarySearch(ends, targetByte+1); i < len(ends) {
+		return i
+	}
+	return len(ends) - 1
+}
+
+func (s *FileStream) segmentEstimatedEnds() []int64 {
+	s.estimatedEndsOnce.Do(func() {
+		ends := make([]int64, len(s.file.Segments))
+		var offset int64
+		for i := range s.file.Segments {
+			if segBytes := s.file.Segments[i].Bytes; segBytes > 0 {
+				offset += int64(float64(segBytes) * s.segmentSizeRatio)
+			}
+			ends[i] = offset
+		}
+		s.estimatedEnds = ends
+	})
+	return s.estimatedEnds
 }
 
 type searchResult struct {
@@ -285,12 +490,16 @@ func (s *FileStream) interpolationSearch(targetByte int64) (searchResult, error)
 	indexRange := ByteRange{Start: 0, End: int64(segmentCount)}
 	byteRange := ByteRange{Start: 0, End: s.fileSize}
 
+	trace := logEnabled(logger.LevelTrace)
+
 	estimatedIdx := s.estimateSegmentIndex(targetByte)
 	fileLog.Trace("search - started", "target_byte", targetByte, "segment_count", segmentCount, "file_size", s.fileSize, "initial_guess", estimatedIdx)
 	if estimatedIdx >= 0 && estimatedIdx < segmentCount {
 		segmentRange, err := s.getSegmentByteRange(s.ctx, estimatedIdx)
 		if err == nil && segmentRange.Contains(targetByte) {
-			fileLog.Trace("search - found via initial guess", "segment_idx", estimatedIdx, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+			if trace {
+				fileLog.Trace("search - found via initial guess", "segment_idx", estimatedIdx, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+			}
 			return searchResult{SegmentIndex: estimatedIdx, ByteRange: segmentRange}, nil
 		}
 		// Initial guess was wrong, narrow search bounds if we got a valid range
@@ -302,7 +511,9 @@ func (s *FileStream) interpolationSearch(targetByte int64) (searchResult, error)
 				indexRange = ByteRange{Start: int64(estimatedIdx + 1), End: int64(segmentCount)}
 				byteRange = ByteRange{Start: segmentRange.End, End: s.fileSize}
 			}
-			fileLog.Trace("search - narrowed bounds", "index_range", fmt.Sprintf("[%d, %d)", indexRange.Start, indexRange.End), "byte_range", fmt.Sprintf("[%d, %d)", byteRange.Start, byteRange.End))
+			if trace {
+				fileLog.Trace("search - narrowed bounds", "index_range", fmt.Sprintf("[%d, %d)", indexRange.Start, indexRange.End), "byte_range", fmt.Sprintf("[%d, %d)", byteRange.Start, byteRange.End))
+			}
 		}
 	}
 
@@ -341,7 +552,9 @@ func (s *FileStream) interpolationSearch(targetByte int64) (searchResult, error)
 			return searchResult{}, fmt.Errorf("failed to get byte range for segment %d: %w", guessedIndex, err)
 		}
 
-		fileLog.Trace("search - segment range", "segment_idx", guessedIndex, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+		if trace {
+			fileLog.Trace("search - segment range", "segment_idx", guessedIndex, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+		}
 
 		// Validate segment range is within expected bounds
 		if !byteRange.ContainsRange(segmentRange) {
@@ -351,19 +564,25 @@ func (s *FileStream) interpolationSearch(targetByte int64) (searchResult, error)
 
 		// Check if we found the target
 		if segmentRange.Contains(targetByte) {
-			fileLog.Trace("search - found", "segment_idx", guessedIndex, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+			if trace {
+				fileLog.Trace("search - found", "segment_idx", guessedIndex, "byte_range", fmt.Sprintf("[%d, %d)", segmentRange.Start, segmentRange.End))
+			}
 			return searchResult{SegmentIndex: guessedIndex, ByteRange: segmentRange}, nil
 		}
 
 		// Adjust search bounds
 		if targetByte < segmentRange.Start {
 			// Guessed too high, search lower
-			fileLog.Trace("search - adjusting", "direction", "lower", "new_index_range", fmt.Sprintf("[%d, %d)", indexRange.Start, guessedIndex))
+			if trace {
+				fileLog.Trace("search - adjusting", "direction", "lower", "new_index_range", fmt.Sprintf("[%d, %d)", indexRange.Start, guessedIndex))
+			}
 			indexRange = ByteRange{Start: indexRange.Start, End: int64(guessedIndex)}
 			byteRange = ByteRange{Start: byteRange.Start, End: segmentRange.Start}
 		} else {
 			// Guessed too low, search higher
-			fileLog.Trace("search - adjusting", "direction", "higher", "new_index_range", fmt.Sprintf("[%d, %d)", guessedIndex+1, indexRange.End))
+			if trace {
+				fileLog.Trace("search - adjusting", "direction", "higher", "new_index_range", fmt.Sprintf("[%d, %d)", guessedIndex+1, indexRange.End))
+			}
 			indexRange = ByteRange{Start: int64(guessedIndex + 1), End: indexRange.End}
 			byteRange = ByteRange{Start: segmentRange.End, End: byteRange.End}
 		}

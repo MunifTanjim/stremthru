@@ -24,7 +24,7 @@ import (
 	"github.com/MunifTanjim/stremthru/stremio"
 )
 
-var streamTemplate = stremio_transformer.StreamTemplateDefault
+var streamTemplateForStores = stremio_transformer.NewStreamTemplateForStores(stremio_transformer.StreamTemplateDefault)
 
 type WrappedStream struct {
 	*stremio.Stream
@@ -57,9 +57,15 @@ func (s WrappedStream) GetHDR() string {
 	return strings.Join(s.R.HDR, "|")
 }
 
-func matchesTitle(titles []string, parsedTitle string, normalizer *util.StringNormalizer) bool {
-	for _, title := range titles {
-		if util.MaxLevenshteinDistance(5, parsedTitle, title, normalizer) {
+// matchesTitle reports whether parsedTitle is close to any of the query
+// titles, given already normalized with normalizer.
+func matchesTitle(normalizedTitles []string, parsedTitle string, normalizer *util.StringNormalizer) bool {
+	if len(normalizedTitles) == 0 {
+		return false
+	}
+	normalizedParsedTitle := normalizer.Normalize(parsedTitle)
+	for _, title := range normalizedTitles {
+		if util.LevenshteinDistanceNormalized(normalizedParsedTitle, title) < 5 {
 			return true
 		}
 	}
@@ -122,6 +128,10 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 	}
 
 	strn := util.NewStringNormalizer()
+	normalizedTitles := make([]string, len(queryMeta.Titles))
+	for i, title := range queryMeta.Titles {
+		normalizedTitles[i] = strn.Normalize(title)
+	}
 	wrappedStreams := []WrappedStream{}
 
 	processItems := func(indexer *Indexer, items []newznab_client.Newz, is_exact bool) {
@@ -138,7 +148,7 @@ func GetStreamsFromIndexers(reqCtx context.Context, ctx *Ctx, stremType, stremId
 			}
 
 			if !is_exact {
-				if !matchesTitle(queryMeta.Titles, pttr.Title, strn) {
+				if !matchesTitle(normalizedTitles, pttr.Title, strn) {
 					continue
 				}
 				if nsid.IsSeries() {
@@ -326,6 +336,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	uncachedStreams := []stremio.Stream{}
 
 	for _, wStream := range wrappedStreams {
+		var descriptionMemo stremio_transformer.StreamTemplateDescriptionMemo
 		hash := wStream.R.Hash
 
 		nzbUrl := util.Base64Encode(wStream.nzbURL)
@@ -335,7 +346,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 			wStream.R.Store.IsCached = false
 			wStream.R.Store.IsProxied = false
 			wasPreviouslySelected := nzb_info.IsNZBFileCached(wStream.R.Hash)
-			stream, err := streamTemplate.Execute(wStream.Stream, wStream.R)
+			stream, err := streamTemplateForStores.Execute(wStream.Stream, wStream.R, &descriptionMemo)
 			if err != nil {
 				SendError(w, r, err)
 				return
@@ -368,7 +379,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				wStream.R.Store.Name = string(storeName)
 				wStream.R.Store.IsCached = true
 				wStream.R.Store.IsProxied = ctx.IsProxyAuthorized && config.StoreContentProxy.IsEnabled(string(storeName))
-				stream, err := streamTemplate.Execute(wStream.Stream, wStream.R)
+				stream, err := streamTemplateForStores.Execute(wStream.Stream, wStream.R, &descriptionMemo)
 				if err != nil {
 					SendError(w, r, err)
 					return
@@ -407,7 +418,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 					wStream.R.Store.Code = strings.ToUpper(string(storeCode))
 					wStream.R.Store.Name = string(storeName)
 					wStream.R.Store.IsProxied = ctx.IsProxyAuthorized && config.StoreContentProxy.IsEnabled(string(storeName))
-					stream, err := streamTemplate.Execute(&origStream, wStream.R)
+					stream, err := streamTemplateForStores.Execute(&origStream, wStream.R, &descriptionMemo)
 					if err != nil {
 						SendError(w, r, err)
 						return

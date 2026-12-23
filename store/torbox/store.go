@@ -1,6 +1,7 @@
 package torbox
 
 import (
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -292,6 +293,15 @@ func (c *StoreClient) AddMagnet(params *store.AddMagnetParams) (*store.AddMagnet
 		}
 		magnet = &m
 	}
+	if res.Data.TorrentId == 0 && res.Data.QueuedId != 0 {
+		return &store.AddMagnetData{
+			Hash:    magnet.Hash,
+			Magnet:  magnet.Link,
+			Status:  store.MagnetStatusQueued,
+			Files:   []store.MagnetFile{},
+			AddedAt: time.Now().UTC(),
+		}, nil
+	}
 	data := &store.AddMagnetData{
 		Id:     strconv.Itoa(res.Data.TorrentId),
 		Hash:   res.Data.Hash,
@@ -316,6 +326,8 @@ func (c *StoreClient) AddMagnet(params *store.AddMagnetParams) (*store.AddMagnet
 	data.AddedAt = t.Data.GetAddedAt()
 	if t.Data.DownloadFinished && t.Data.DownloadPresent {
 		data.Status = store.MagnetStatusDownloaded
+	} else if t.Data.DownloadState.IsFailed() {
+		data.Status = store.MagnetStatusFailed
 	} else if t.Data.Progress > 0 {
 		data.Status = store.MagnetStatusDownloading
 	}
@@ -345,9 +357,19 @@ func intToStr(key ...int) string {
 
 }
 
+// TorBox picks the CDN node from `user_ip`, so the client ip is part of the key:
+// a link generated for one client must not be served to another.
+func (c *StoreClient) getGenerateLinkCacheKey(params *store.GenerateLinkParams, torrentId int, fileId int) string {
+	clientIP := params.ClientIP
+	if ip := net.ParseIP(clientIP); ip != nil {
+		clientIP = ip.String()
+	}
+	return params.GetAPIKey(c.client.apiKey) + ":" + clientIP + ":" + intToStr(torrentId, fileId)
+}
+
 func (c *StoreClient) getCachedGeneratedLink(params *store.GenerateLinkParams, torrentId int, fileId int) *store.GenerateLinkData {
 	v := &store.GenerateLinkData{}
-	if c.generateLinkCache.Get(params.GetAPIKey(c.client.apiKey)+":"+intToStr(torrentId, fileId), v) {
+	if c.generateLinkCache.Get(c.getGenerateLinkCacheKey(params, torrentId, fileId), v) {
 		return v
 	}
 	return nil
@@ -355,7 +377,7 @@ func (c *StoreClient) getCachedGeneratedLink(params *store.GenerateLinkParams, t
 }
 
 func (c *StoreClient) setCachedGenerateLink(params *store.GenerateLinkParams, torrentId int, fileId int, v *store.GenerateLinkData) {
-	c.generateLinkCache.Add(params.GetAPIKey(c.client.apiKey)+":"+intToStr(torrentId, fileId), *v)
+	c.generateLinkCache.Add(c.getGenerateLinkCacheKey(params, torrentId, fileId), *v)
 }
 
 func (c *StoreClient) GenerateLink(params *store.GenerateLinkParams) (*store.GenerateLinkData, error) {
@@ -437,6 +459,8 @@ func (c *StoreClient) GetMagnet(params *store.GetMagnetParams) (_ *store.GetMagn
 	}
 	if res.Data.DownloadFinished && res.Data.DownloadPresent {
 		data.Status = store.MagnetStatusDownloaded
+	} else if res.Data.DownloadState.IsFailed() {
+		data.Status = store.MagnetStatusFailed
 	} else if res.Data.Progress > 0 {
 		data.Status = store.MagnetStatusDownloading
 	}
@@ -488,6 +512,8 @@ func (c *StoreClient) ListMagnets(params *store.ListMagnetsParams) (*store.ListM
 		}
 		if t.DownloadFinished && t.DownloadPresent {
 			item.Status = store.MagnetStatusDownloaded
+		} else if t.DownloadState.IsFailed() {
+			item.Status = store.MagnetStatusFailed
 		} else if t.Progress > 0 {
 			item.Status = store.MagnetStatusDownloading
 		}

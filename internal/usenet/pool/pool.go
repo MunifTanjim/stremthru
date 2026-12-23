@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -252,14 +253,12 @@ func (p *Pool) ensureConnectionGroup(conn *nntp.PooledConnection, groups ...stri
 func (p *Pool) getProviderPriorities(useBackup bool) []int {
 	p.providersMutex.RLock()
 	defer p.providersMutex.RUnlock()
-	seen := map[int]struct{}{}
-	priorities := []int{}
+	priorities := make([]int, 0, len(p.providers))
 	for _, provider := range p.providers {
 		if provider.isBackup != useBackup {
 			continue
 		}
-		if _, ok := seen[provider.priority]; !ok {
-			seen[provider.priority] = struct{}{}
+		if !slices.Contains(priorities, provider.priority) {
 			priorities = append(priorities, provider.priority)
 		}
 	}
@@ -267,7 +266,10 @@ func (p *Pool) getProviderPriorities(useBackup bool) []int {
 	return priorities
 }
 
+// providerExcluder creates its maps on first write, as most fetches succeed
+// on the first provider they try.
 type providerExcluder struct {
+	capacity int
 	excluded map[string]struct{}
 	failed   map[string]int      // track failures per provider to determine when to exclude
 	tried    map[string]struct{} // for round-robin: track providers tried in current cycle
@@ -284,10 +286,16 @@ func (ex *providerExcluder) IsExcluded(providerId string) bool {
 }
 
 func (ex *providerExcluder) markExcluded(providerId string) {
+	if ex.excluded == nil {
+		ex.excluded = make(map[string]struct{}, ex.capacity)
+	}
 	ex.excluded[providerId] = struct{}{}
 }
 
 func (ex *providerExcluder) markFailed(providerId string) {
+	if ex.failed == nil {
+		ex.failed = map[string]int{}
+	}
 	ex.failed[providerId]++
 	if ex.failed[providerId] >= maxConnectionFailuresPerProvider {
 		ex.markExcluded(providerId)
@@ -295,6 +303,9 @@ func (ex *providerExcluder) markFailed(providerId string) {
 }
 
 func (ex *providerExcluder) markTried(providerId string) {
+	if ex.tried == nil {
+		ex.tried = map[string]struct{}{}
+	}
 	ex.tried[providerId] = struct{}{}
 }
 
@@ -319,11 +330,14 @@ func (ex *providerExcluder) clearTried() {
 }
 
 func newProviderExcluder(capacity int) *providerExcluder {
-	return &providerExcluder{
-		excluded: make(map[string]struct{}, capacity),
-		failed:   map[string]int{},
-		tried:    map[string]struct{}{},
-	}
+	return &providerExcluder{capacity: capacity}
+}
+
+// logEnabled reports whether records at level are logged, so that a caller
+// can skip building the arguments of a record that would be dropped. Every
+// logger.Logger writes through the default slog handler.
+func logEnabled(level logger.Level) bool {
+	return slog.Default().Enabled(context.Background(), level)
 }
 
 func (p *Pool) fetchSegment(ctx context.Context, segment *nzb.Segment, groups []string) (*SegmentData, error) {
@@ -427,18 +441,24 @@ func (p *Pool) fetchSegment(ctx context.Context, segment *nzb.Segment, groups []
 			p.Log.Trace("fetch segment - got body", "segment_num", segment.Number, "message_id", messageId, "provider_id", conn.ProviderId())
 
 			decoder := NewYEncDecoder(article.Body)
-			defer decoder.Close()
-
 			data, err := decoder.ReadAll()
 			fetchDuration := time.Since(fetchStart)
 
-			conn.Release()
+			// End the response before the connection goes back to the pool,
+			// so that its next user does not wait for this segment to be
+			// stored.
+			decoder.Close()
 
 			if err != nil {
+				// The body may be left partly unread, which puts the
+				// connection out of step with the server.
+				conn.Destroy()
 				errs = append(errs, err)
 				p.Log.Warn("fetch segment - failed to decode", "error", err, "segment_num", segment.Number, "message_id", messageId)
 				break
 			}
+
+			conn.Release()
 
 			segmentData := data.ToSegmentData()
 			bodySize := segment.Bytes

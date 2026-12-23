@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.106.0](https://github.com/MunifTanjim/stremthru/compare/0.105.4...0.106.0) (2026-12-05)
+
+
+### Features
+
+* **media_info:** add track index, audio bitrate/sample rate and video bit depth ([5c50ccc](https://github.com/MunifTanjim/stremthru/commit/5c50ccc4c37fd759fc112735280a07e7718d3631))
+* **media_info:** improve bit depth detection and fill rd track details ([81d4764](https://github.com/MunifTanjim/stremthru/commit/81d4764bb12c000afdbfc991a4700660bc92cd84))
+
+
+### Bug Fixes
+
+* **core:** handle ipv6 in x-forwarded-for ([e455990](https://github.com/MunifTanjim/stremthru/commit/e455990bc2e984494cf028b9a039571b1a813a90))
+* **magnet_cache:** refresh stale rows on touch ([8d95700](https://github.com/MunifTanjim/stremthru/commit/8d95700000df5c95539744d9fd1d9ee221a0690a))
+* **shared:** reject proxy link token for unknown user ([c538b9d](https://github.com/MunifTanjim/stremthru/commit/c538b9dd38f56f8c015e8cf4b81447f6ce091fe1))
+* **store/alldebrid:** add missing error codes ([f747f88](https://github.com/MunifTanjim/stremthru/commit/f747f88fd3cf25ff1f7a3c027d3cd4498028a1d2))
+* **store/alldebrid:** send errors with an error status ([9a218af](https://github.com/MunifTanjim/stremthru/commit/9a218afdd15907e1b4e74d1e45b326aca3e22c09))
+* **store/debridlink:** clamp negative offset and limit in list ([653faab](https://github.com/MunifTanjim/stremthru/commit/653faabc7a9880209aa7c2f2c1883bdb58e692b4))
+* **store/debridlink:** exact total items on the last page ([256e29d](https://github.com/MunifTanjim/stremthru/commit/256e29d04436e965b933435b4b08fb3fa100ec51))
+* **store/offcloud:** send errors with an error status ([ed146d9](https://github.com/MunifTanjim/stremthru/commit/ed146d9c55625783260257c049d5a6861381928b))
+* **store/premiumize:** match not logged in without the full stop ([6c7d6da](https://github.com/MunifTanjim/stremthru/commit/6c7d6da45c0050a7b7161652c7ac1e0653ec0281))
+* **store/stremthru:** reject newz stream token for unknown user ([846db48](https://github.com/MunifTanjim/stremthru/commit/846db480f1bd53d1393840fba3239beb935713ce))
+* **store/torbox:** include client ip in generate link cache key ([bc1ba27](https://github.com/MunifTanjim/stremthru/commit/bc1ba2708efe73419a2f9526f741509f970588b6))
+* **store/torbox:** map failed download state to failed status ([64ca0ad](https://github.com/MunifTanjim/stremthru/commit/64ca0ad42e0af3a2633431b9bd939858c6eff95c))
+* **store/torbox:** report queued torrent on add magnet ([caeadad](https://github.com/MunifTanjim/stremthru/commit/caeadade8bc10b456193837bbb2a7d1881499491))
+* **stremio/shared:** reject admin cookie for unknown user ([d27d2bb](https://github.com/MunifTanjim/stremthru/commit/d27d2bb268c929741157fdc1bb8c976747bd5135))
+* **stremio/shared:** skip magnet status polling when id is empty ([b4523b3](https://github.com/MunifTanjim/stremthru/commit/b4523b3fdf2df3ea24365a0927a7975f92dfb059))
+* **stremio/userdata:** lock result writes in concurrent store checks ([18eda47](https://github.com/MunifTanjim/stremthru/commit/18eda4798fd502b388befa8e1c548dbba42c3ae8))
+* **usenet:** continue one SegmentsStream across sequential ReadAt calls ([d2cc85f](https://github.com/MunifTanjim/stremthru/commit/d2cc85f18ee4a286105d80c4285c3355c42f646d))
+
+
+### Performance Improvements
+
+* **torrent_info:** limit seeders updates by source ([ddc60ed](https://github.com/MunifTanjim/stremthru/commit/ddc60ed26223ff20747c664ccd6c8815d45b7d39))
+* **torrent_info:** skip no-op upsert for dht and weak sources ([7b0e4d5](https://github.com/MunifTanjim/stremthru/commit/7b0e4d5a1fa0abc136e09874563543014a4069a2))
+* **torrent_stream:** reduce memory held by caches ([c054ad6](https://github.com/MunifTanjim/stremthru/commit/c054ad670d33b68f41c8a49cb1c6957029da9848))
+* **torrent_stream:** skip no-op upsert when source is unchanged ([6897916](https://github.com/MunifTanjim/stremthru/commit/68979160f6ed761e870af77cfc12d13ae4f14454))
+* **torrent:** stop source and indexer flip-flop, ignore mediafusion data ([a50e6b7](https://github.com/MunifTanjim/stremthru/commit/a50e6b7a8c229e4f7ad46e307e388a93a9672608))
+
 ## [0.105.4](https://github.com/MunifTanjim/stremthru/compare/0.105.3...0.105.4) (2026-10-25)
 
 

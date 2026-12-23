@@ -309,7 +309,8 @@ var StoreTunnel = func() StoreTunnelConfigMap {
 var DefaultHTTPTransport = func() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = Tunnel.GetProxy(TUNNEL_TYPE_AUTO)
-	transport.DisableKeepAlives = true
+	transport.MaxIdleConnsPerHost = 16
+	transport.IdleConnTimeout = 60 * time.Second
 	return transport
 }()
 

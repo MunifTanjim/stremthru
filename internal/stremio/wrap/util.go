@@ -15,9 +15,9 @@ var SendResponse = stremio_shared.SendResponse
 var SendHTML = stremio_shared.SendHTML
 
 func dedupeStreams(allStreams []WrappedStream) []WrappedStream {
-	hashSeen := map[string]struct{}{}
+	hashSeen := make(map[string]struct{}, len(allStreams))
 
-	streams := []WrappedStream{}
+	streams := make([]WrappedStream, 0, len(allStreams))
 	for i := range allStreams {
 		s := allStreams[i]
 		if s.r != nil && s.r.Hash != "" {

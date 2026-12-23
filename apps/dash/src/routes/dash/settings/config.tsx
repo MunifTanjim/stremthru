@@ -220,9 +220,7 @@ function NetworkSection({ network }: { network: ConfigData["network"] }) {
   const settingsCount =
     1 +
     (network.tunnel_ips ? Object.keys(network.tunnel_ips).length : 0) +
-    (network.buddy_url ? 1 : 0) +
-    (network.peer_url ? 1 : 0) +
-    (network.pull_peer_url ? 1 : 0);
+    (network.peer_url ? 1 : 0);
   return (
     <CollapsibleConfigSection
       gradient="from-blue-500 to-blue-700"
@@ -239,17 +237,11 @@ function NetworkSection({ network }: { network: ConfigData["network"] }) {
             value={ip || "(unresolved)"}
           />
         ))}
-      {network.buddy_url && (
-        <ConfigEntry label="Buddy URL" value={network.buddy_url} />
-      )}
       {network.peer_url && (
         <ConfigEntry
           label={`Peer URL${network.peer_flags ? ` (${network.peer_flags})` : ""}`}
           value={network.peer_url}
         />
-      )}
-      {network.pull_peer_url && (
-        <ConfigEntry label="Pull Peer URL" value={network.pull_peer_url} />
       )}
     </CollapsibleConfigSection>
   );

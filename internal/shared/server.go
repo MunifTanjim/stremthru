@@ -42,12 +42,12 @@ func RootServerContext(next http.Handler) http.Handler {
 			}
 		}()
 
-		ctx.RequestId = r.Header.Get("Request-ID")
+		ctx.RequestId = r.Header.Get(server.HEADER_REQUEST_ID)
 		if ctx.RequestId == "" {
 			ctx.RequestId = xid.New().String()
-			r.Header.Set("Request-ID", ctx.RequestId)
+			r.Header.Set(server.HEADER_REQUEST_ID, ctx.RequestId)
 		}
-		w.Header().Set("Request-ID", ctx.RequestId)
+		w.Header().Set(server.HEADER_REQUEST_ID, ctx.RequestId)
 
 		ctx.Log = logger.New(r.Context(), "req.id", ctx.RequestId)
 
@@ -91,6 +91,11 @@ func logRequest(w *responseWriter, r *http.Request) {
 	} else if status < 500 {
 		level = slog.LevelWarn
 	}
+
+	if !reqLog.L.Enabled(r.Context(), level) {
+		return
+	}
+
 	attrs := []slog.Attr{
 		slog.Group(
 			"req",
@@ -99,7 +104,7 @@ func logRequest(w *responseWriter, r *http.Request) {
 			slog.String("path", ctx.ReqPath),
 			slog.String("query", ctx.ReqQuery.Encode()),
 		),
-		slog.Int("status", w.getStatusCode()),
+		slog.Int("status", status),
 		slog.Duration("latency", time.Since(ctx.StartTime)),
 	}
 	if ctx.Error != nil {

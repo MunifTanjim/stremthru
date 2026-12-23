@@ -43,7 +43,8 @@ func WaitForMagnetStatus(ctx *Ctx, m *store.GetMagnetData, status store.MagnetSt
 	// metainfo), not in GetMagnet, so carry the incoming value across refreshes.
 	private := m.Private
 	retry := 0
-	for m.Status != status && retry < maxRetry {
+	// queued magnets can have no id yet (e.g. torbox), so there is nothing to poll.
+	for m.Id != "" && m.Status != status && retry < maxRetry {
 		gmParams := &store.GetMagnetParams{
 			Id:       m.Id,
 			ClientIP: ctx.ClientIP,

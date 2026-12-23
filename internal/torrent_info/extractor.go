@@ -64,10 +64,12 @@ func extractInputFromTorrentioStream(data *TorrentInfoInsertData, sid string, st
 	return data
 }
 
+var torrentioHostname = util.MustDecodeBase64("dG9ycmVudGlvLnN0cmVtLmZ1bg==")
+
 func ExtractCreateDataFromStream(hostname string, sid string, stream *stremio.Stream) *TorrentInfoInsertData {
 	data := &TorrentInfoInsertData{}
 	switch hostname {
-	case util.MustDecodeBase64("dG9ycmVudGlvLnN0cmVtLmZ1bg=="):
+	case torrentioHostname:
 		data.Source = TorrentInfoSourceTorrentio
 		data = extractInputFromTorrentioStream(data, sid, stream)
 	}

@@ -17,6 +17,12 @@ import (
 
 const sqliteDefaultMaxConns = 8
 
+// sqliteConnMaxIdleTime is how long an idle SQLite connection stays open. A
+// new connection re-runs the DSN pragmas, reads the schema again and starts
+// with an empty page cache, so connections are kept across bursts of queries,
+// and are closed only after this long without use to give their memory back.
+const sqliteConnMaxIdleTime = 5 * time.Minute
+
 type DB struct {
 	*sql.DB
 	URI     ConnectionURI
@@ -104,20 +110,34 @@ var getExec = func(db Executor) dbExec {
 		}
 	}
 
-	return func(query string, args ...any) (sql.Result, error) {
-		retryLeft := 2
-		r, err := db.Exec(query, args...)
-		for err != nil && retryLeft > 0 {
-			if e, ok := err.(sqlite3.Error); ok && e.Code == sqlite3.ErrBusy {
-				time.Sleep(2 * time.Second)
-				r, err = db.Exec(query, args...)
-				retryLeft--
-			} else {
-				retryLeft = 0
-			}
-		}
+	return func(query string, args ...any) (r sql.Result, err error) {
+		err = RetryOnBusy(func() error {
+			r, err = db.Exec(query, args...)
+			return err
+		})
 		return r, err
 	}
+}
+
+var busyRetryCount = 2
+var busyRetryDelay = 2 * time.Second
+
+// RetryOnBusy runs fn, and runs it again if it fails with SQLITE_BUSY. Use it
+// for a write that does not go through Exec. fn must be safe to run again.
+func RetryOnBusy(fn func() error) error {
+	err := fn()
+	if Dialect == DBDialectPostgres {
+		return err
+	}
+	for retryLeft := busyRetryCount; err != nil && retryLeft > 0; retryLeft-- {
+		var e sqlite3.Error
+		if !errors.As(err, &e) || e.Code != sqlite3.ErrBusy {
+			return err
+		}
+		time.Sleep(busyRetryDelay)
+		err = fn()
+	}
+	return err
 }
 
 var Exec = getExec(db)
@@ -128,6 +148,12 @@ func Query(query string, args ...any) (*sql.Rows, error) {
 
 func QueryRow(query string, args ...any) *sql.Row {
 	return db.getReplica().QueryRow(adaptQuery(query), args...)
+}
+
+// QueryPrimary runs the query on the primary database. Use it for a write that
+// returns rows, for example an upsert with RETURNING.
+func QueryPrimary(query string, args ...any) (*sql.Rows, error) {
+	return db.DB.Query(adaptQuery(query), args...)
 }
 
 type dbExecutor struct{}
@@ -219,7 +245,11 @@ func Open() *DB {
 		}
 		database.SetMaxOpenConns(maxConns)
 		if connUri.MinConnection != 0 {
+			// min_conns idle connections stay open for good.
 			database.SetMaxIdleConns(connUri.MinConnection)
+		} else {
+			database.SetMaxIdleConns(maxConns)
+			database.SetConnMaxIdleTime(sqliteConnMaxIdleTime)
 		}
 		db.DB = database
 		db.onClose = func() error {
