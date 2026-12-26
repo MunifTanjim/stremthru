@@ -321,6 +321,22 @@ var query_upsert_list = fmt.Sprintf(
 	}, ", "),
 )
 
+var query_touch_list = fmt.Sprintf(
+	`UPDATE %s SET %s = ? WHERE %s = ?`,
+	ListTableName,
+	ListColumn.UpdatedAt,
+	ListColumn.Id,
+)
+
+func TouchList(list *LetterboxdList) error {
+	updatedAt := db.Timestamp{Time: time.Now()}
+	if _, err := db.Exec(query_touch_list, updatedAt, list.Id); err != nil {
+		return err
+	}
+	list.UpdatedAt = updatedAt
+	return nil
+}
+
 func UpsertList(list *LetterboxdList) (err error) {
 	tx, err := db.Begin()
 	if err != nil {
