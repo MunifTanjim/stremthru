@@ -652,7 +652,76 @@ func prepareAniDBTorrentMaps(tvdbMaps *anidb.AniDBTVDBEpisodeMapsResult, titles 
 
 type MapAniDBErrorHandler func(message string, err error, args ...any)
 
+// anidbLookupMemo keeps the anidb lookups of one chunk of torrents: the
+// episodes of a show share their title, so most lookups repeat. A failed
+// lookup is not kept. Not safe for concurrent use.
+type anidbLookupMemo struct {
+	idsByTitle    map[string][]string
+	mapsByAniDBId map[string]*anidb.AniDBTVDBEpisodeMapsResult
+	titlesByMaps  map[*anidb.AniDBTVDBEpisodeMapsResult]anidb.AniDBTitles
+}
+
+func newAniDBLookupMemo() *anidbLookupMemo {
+	return &anidbLookupMemo{
+		idsByTitle:    map[string][]string{},
+		mapsByAniDBId: map[string]*anidb.AniDBTVDBEpisodeMapsResult{},
+		titlesByMaps:  map[*anidb.AniDBTVDBEpisodeMapsResult]anidb.AniDBTitles{},
+	}
+}
+
+// searchIdsByTitle is anidb.SearchIdsByTitle(title, nil, 0, 1), memoized when
+// memo is not nil.
+func (memo *anidbLookupMemo) searchIdsByTitle(title string) ([]string, error) {
+	if memo == nil {
+		return anidb.SearchIdsByTitle(title, nil, 0, 1)
+	}
+	if ids, ok := memo.idsByTitle[title]; ok {
+		return ids, nil
+	}
+	ids, err := anidb.SearchIdsByTitle(title, nil, 0, 1)
+	if err == nil {
+		memo.idsByTitle[title] = ids
+	}
+	return ids, err
+}
+
+// getTVDBEpisodeMaps is anidb.GetTVDBEpisodeMaps(anidbId, true), memoized when
+// memo is not nil.
+func (memo *anidbLookupMemo) getTVDBEpisodeMaps(anidbId string) (*anidb.AniDBTVDBEpisodeMapsResult, error) {
+	if memo == nil {
+		return anidb.GetTVDBEpisodeMaps(anidbId, true)
+	}
+	if tvdbMaps, ok := memo.mapsByAniDBId[anidbId]; ok {
+		return tvdbMaps, nil
+	}
+	tvdbMaps, err := anidb.GetTVDBEpisodeMaps(anidbId, true)
+	if err == nil {
+		memo.mapsByAniDBId[anidbId] = tvdbMaps
+	}
+	return tvdbMaps, err
+}
+
+// getAniDBTitles is tvdbMaps.GetAniDBTitles, memoized when memo is not nil.
+// The caller sorts the titles in place, so each call returns a copy.
+func (memo *anidbLookupMemo) getAniDBTitles(tvdbMaps *anidb.AniDBTVDBEpisodeMapsResult) ([]anidb.AniDBTitle, error) {
+	if memo == nil {
+		return tvdbMaps.GetAniDBTitles()
+	}
+	if titles, ok := memo.titlesByMaps[tvdbMaps]; ok {
+		return slices.Clone(titles), nil
+	}
+	titles, err := tvdbMaps.GetAniDBTitles()
+	if err == nil {
+		memo.titlesByMaps[tvdbMaps] = slices.Clone(titles)
+	}
+	return titles, err
+}
+
 func MapTorrentToAniDB(hash string, tInfo torrent_info.TorrentInfo, onError MapAniDBErrorHandler) []anidb.AniDBTorrent {
+	return mapTorrentToAniDB(hash, tInfo, onError, nil)
+}
+
+func mapTorrentToAniDB(hash string, tInfo torrent_info.TorrentInfo, onError MapAniDBErrorHandler, memo *anidbLookupMemo) []anidb.AniDBTorrent {
 	if !tInfo.IsParsed() {
 		return nil
 	}
@@ -661,7 +730,7 @@ func MapTorrentToAniDB(hash string, tInfo torrent_info.TorrentInfo, onError MapA
 		return []anidb.AniDBTorrent{{Hash: hash}}
 	}
 
-	anidbTitleIds, err := anidb.SearchIdsByTitle(tInfo.Title, nil, 0, 1)
+	anidbTitleIds, err := memo.searchIdsByTitle(tInfo.Title)
 	if err != nil {
 		if onError != nil {
 			onError("failed to search anidb title ids", err, "t_title", tInfo.Title)
@@ -673,7 +742,7 @@ func MapTorrentToAniDB(hash string, tInfo torrent_info.TorrentInfo, onError MapA
 	}
 	anidbId := anidbTitleIds[0]
 
-	tvdbMaps, err := anidb.GetTVDBEpisodeMaps(anidbId, true)
+	tvdbMaps, err := memo.getTVDBEpisodeMaps(anidbId)
 	if err != nil {
 		if onError != nil {
 			onError("failed to get tvdb episode maps", err, "anidb_id", anidbId)
@@ -687,7 +756,7 @@ func MapTorrentToAniDB(hash string, tInfo torrent_info.TorrentInfo, onError MapA
 
 	tvdbId := tvdbMaps.GetTVDBId()
 
-	anidbTitles, err := tvdbMaps.GetAniDBTitles()
+	anidbTitles, err := memo.getAniDBTitles(tvdbMaps)
 	if err != nil {
 		if onError != nil {
 			onError("failed to get anidb titles from tvdb episode maps", err, "anidb_id", anidbId, "tvdb_id", tvdbId)
@@ -788,6 +857,7 @@ func InitMapAniDBTorrentWorker(conf *WorkerConfig) *Worker {
 					}()
 
 					items := []anidb.AniDBTorrent{}
+					memo := newAniDBLookupMemo()
 					tInfoByHash, err := torrent_info.GetByHashes(cHashes)
 					if err != nil {
 						log.Error("failed to get torrent info", "error", err)
@@ -803,7 +873,7 @@ func InitMapAniDBTorrentWorker(conf *WorkerConfig) *Worker {
 						panicHints = append(panicHints, "tInfo.Hash="+tInfo.Hash)
 						panicHints = append(panicHints, "tInfo.TorrentTitle="+tInfo.TorrentTitle)
 
-						mapped := MapTorrentToAniDB(hash, tInfo, func(message string, err error, args ...any) {
+						mapped := mapTorrentToAniDB(hash, tInfo, func(message string, err error, args ...any) {
 							for i := 0; i < len(args)-1; i += 2 {
 								if args[i] == "anidb_id" {
 									if anidbId, ok := args[i+1].(string); ok && anidbId != "" {
@@ -818,7 +888,7 @@ func InitMapAniDBTorrentWorker(conf *WorkerConfig) *Worker {
 							} else {
 								log.Debug(message, args...)
 							}
-						})
+						}, memo)
 						if mapped != nil {
 							items = append(items, mapped...)
 						}
