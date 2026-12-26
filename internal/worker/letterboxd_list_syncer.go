@@ -240,6 +240,13 @@ func InitSyncLetterboxdList(conf *WorkerConfig) *Worker {
 				time.Sleep(200 * time.Millisecond)
 			}
 
+			if !hasMore {
+				if fetchedCount := letterboxd.CountDistinctItems(items); fetchedCount < l.ItemCount {
+					log.Info("source returned fewer items than item count", "id", l.Id, "item_count", l.ItemCount, "fetched_item_count", fetchedCount)
+					l.ItemCount = fetchedCount
+				}
+			}
+
 			l.Items = items
 			l.UpdatedAt = db.Timestamp{Time: time.Now()}
 
