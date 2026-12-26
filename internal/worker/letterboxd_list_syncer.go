@@ -32,6 +32,15 @@ func InitSyncLetterboxdList(conf *WorkerConfig) *Worker {
 				return nil
 			}
 
+			markUnchanged := func(msg string) error {
+				log.Debug(msg, "id", l.Id)
+				if err := letterboxd.TouchList(l); err != nil {
+					return err
+				}
+				letterboxd.InvalidateListCache(l)
+				return nil
+			}
+
 			if !config.Integration.Letterboxd.IsEnabled() {
 				if !config.Integration.Letterboxd.IsPiggybacked() {
 					return nil
@@ -52,8 +61,7 @@ func InitSyncLetterboxdList(conf *WorkerConfig) *Worker {
 				list := &res.Data
 
 				if list.Version != 0 && l.IsSyncedAt(list.Version) {
-					log.Debug("list not modified upstream", "id", l.Id)
-					return nil
+					return markUnchanged("list not modified upstream")
 				}
 
 				l.UserId = list.UserId
@@ -117,8 +125,7 @@ func InitSyncLetterboxdList(conf *WorkerConfig) *Worker {
 				list := &res.Data
 
 				if l.IsSyncedAt(list.Version) {
-					log.Debug("list not modified at source", "id", l.Id)
-					return nil
+					return markUnchanged("list not modified at source")
 				}
 
 				l.UserId = list.Owner.Id
