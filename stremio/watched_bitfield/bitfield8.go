@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"sync"
 )
 
 type BitField8 struct {
@@ -57,25 +58,60 @@ func (bf *BitField8) LastIndexOf(val bool) int {
 	return -1
 }
 
-func (bf *BitField8) MarshalText() (text []byte, err error) {
-	var buf bytes.Buffer
-	writer, err := zlib.NewWriterLevel(&buf, 6)
-	if err != nil {
-		return nil, err
-	}
+// zlibCompressor holds a zlib writer with its output buffer. A zlib writer
+// carries hundreds of KB of compression state, so they are reused.
+type zlibCompressor struct {
+	buf    bytes.Buffer
+	writer *zlib.Writer
+}
 
-	_, err = writer.Write(bf.values)
+var zlibCompressorPool = sync.Pool{
+	New: func() any {
+		c := &zlibCompressor{}
+		writer, err := zlib.NewWriterLevel(&c.buf, 6)
+		if err != nil {
+			panic(err)
+		}
+		c.writer = writer
+		return c
+	},
+}
+
+func (bf *BitField8) MarshalText() (text []byte, err error) {
+	c := zlibCompressorPool.Get().(*zlibCompressor)
+	c.buf.Reset()
+	c.writer.Reset(&c.buf)
+
+	_, err = c.writer.Write(bf.values)
 	if err != nil {
-		writer.Close()
+		c.writer.Close()
 		return nil, NewError(ErrCodeUnexpected, "failed to write compressed data").WithCause(err)
 	}
 
-	err = writer.Close()
+	err = c.writer.Close()
 	if err != nil {
 		return nil, NewError(ErrCodeUnexpected, "failed to finalize compression").WithCause(err)
 	}
 
-	return base64.StdEncoding.AppendEncode(text, buf.Bytes()), nil
+	text = base64.StdEncoding.AppendEncode(text, c.buf.Bytes())
+	zlibCompressorPool.Put(c)
+	return text, nil
+}
+
+// zlibReaderPool holds zlib readers for reuse; each carries tens of KB of
+// decompression state.
+var zlibReaderPool sync.Pool
+
+// newZlibReader is zlib.NewReader, reusing a pooled reader when available.
+func newZlibReader(r io.Reader) (io.ReadCloser, error) {
+	if zr, ok := zlibReaderPool.Get().(io.ReadCloser); ok {
+		if err := zr.(zlib.Resetter).Reset(r, nil); err != nil {
+			zlibReaderPool.Put(zr)
+			return nil, err
+		}
+		return zr, nil
+	}
+	return zlib.NewReader(r)
 }
 
 func (bf *BitField8) UnmarshalText(text []byte) error {
@@ -84,11 +120,14 @@ func (bf *BitField8) UnmarshalText(text []byte) error {
 	if err != nil {
 		return NewError(ErrCodeInvalidFormat, "failed to decode bitfield").WithCause(err)
 	}
-	reader, err := zlib.NewReader(bytes.NewReader(packed))
+	reader, err := newZlibReader(bytes.NewReader(packed))
 	if err != nil {
 		return NewError(ErrCodeUnexpected, "failed to create zlib reader").WithCause(err)
 	}
-	defer reader.Close()
+	defer func() {
+		reader.Close()
+		zlibReaderPool.Put(reader)
+	}()
 
 	decoded, err := io.ReadAll(reader)
 	if err != nil {
