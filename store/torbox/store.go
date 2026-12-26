@@ -485,10 +485,14 @@ func (c *StoreClient) GetMagnet(params *store.GetMagnetParams) (_ *store.GetMagn
 }
 
 func (c *StoreClient) ListMagnets(params *store.ListMagnetsParams) (*store.ListMagnetsData, error) {
+	bypassCache := true
+	if params.BypassCache != nil {
+		bypassCache = *params.BypassCache
+	}
 	start := time.Now()
 	res, err := c.client.ListTorrents(&ListTorrentsParams{
 		Ctx:         params.Ctx,
-		BypassCache: true,
+		BypassCache: bypassCache,
 		Limit:       params.Limit,
 		Offset:      params.Offset,
 	})
