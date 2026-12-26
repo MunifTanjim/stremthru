@@ -116,6 +116,41 @@ func TestPool_AcquireMultiple(t *testing.T) {
 	assert.Equal(t, int32(3), stats.IdleResources())
 }
 
+func TestPool_Acquire_HealthCheckFailed(t *testing.T) {
+	server := nntptest.NewServer(t, "200 NNTP Service Ready")
+	// The server answers the first DATE, and fails every one after.
+	server.SetResponse("DATE", "500 Command not recognized")
+	server.Start(t)
+	pool, err := NewPool(&PoolConfig{
+		ConnectionConfig: ConnectionConfig{Host: server.Host(), Port: server.Port()},
+		MaxSize:          1,
+	})
+	require.NoError(t, err)
+
+	conn, err := pool.Acquire(t.Context())
+	require.NoError(t, err)
+	conn.Destroy()
+
+	_, err = pool.Acquire(t.Context())
+	require.Error(t, err)
+	assert.Equal(t, PoolStateOffline, pool.GetState(), "provider failure is accounted")
+	// A destroyed connection leaves the count once closed, in the background.
+	assert.Eventually(t, func() bool {
+		return pool.Stat().AcquiredResources() == 0
+	}, time.Second, time.Millisecond, "connection is not left acquired")
+
+	closed := make(chan struct{})
+	go func() {
+		pool.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waits for a leaked connection")
+	}
+}
+
 func TestPool_AcquireForGroup(t *testing.T) {
 	server := nntptest.NewServer(t, "200 NNTP Service Ready")
 	server.SetResponse("GROUP *", "211 100 1 100 alt.test")
