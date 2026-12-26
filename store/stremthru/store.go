@@ -345,7 +345,7 @@ func (c *StoreClient) GetNewz(params *store.GetNewzParams) (*store.GetNewzData, 
 }
 
 func (c *StoreClient) ListNewz(params *store.ListNewzParams) (*store.ListNewzData, error) {
-	_, err := c.ensureAuthed(&params.Ctx)
+	ba, err := c.ensureAuthed(&params.Ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -366,6 +366,10 @@ func (c *StoreClient) ListNewz(params *store.ListNewzParams) (*store.ListNewzDat
 	}
 	jobByKey := make(map[string]nzb_info.JobEntry, len(jobs))
 	for _, job := range jobs {
+		// only own/legacy jobs may contribute a status to a visible row
+		if job.Payload.Data.User != "" && job.Payload.Data.User != ba.Username {
+			continue
+		}
 		jobByKey[job.Key] = job
 	}
 
@@ -373,6 +377,10 @@ func (c *StoreClient) ListNewz(params *store.ListNewzParams) (*store.ListNewzDat
 	items := []store.ListNewzDataItem{}
 	for _, info := range allInfos {
 		seen[info.Hash] = struct{}{}
+		// same rule as the stream handler: own rows plus legacy rows without a user
+		if info.User != "" && info.User != ba.Username {
+			continue
+		}
 		item := store.ListNewzDataItem{
 			Id:      info.Hash,
 			Hash:    info.Hash,
@@ -391,6 +399,9 @@ func (c *StoreClient) ListNewz(params *store.ListNewzParams) (*store.ListNewzDat
 
 	for _, job := range jobs {
 		if _, exists := seen[job.Key]; exists {
+			continue
+		}
+		if job.Payload.Data.User != "" && job.Payload.Data.User != ba.Username {
 			continue
 		}
 		items = append(items, store.ListNewzDataItem{
@@ -505,7 +516,7 @@ type unwrappedNewzStreamTokenData struct {
 }
 
 var newzStreamTokenDataCache = cache.NewCache[unwrappedNewzStreamTokenData](&cache.CacheConfig{
-	Name:     "store:stremthru:newz-stream-token",
+	Name:     "store:stremthru:newz-stream-token:v2",
 	Lifetime: 30 * time.Minute,
 })
 
@@ -545,14 +556,20 @@ func UnwrapNewzStreamToken(encodedToken string) (user, id, path string, err erro
 		return "", "", "", err
 	}
 
+	if claims.Data == nil {
+		rerr := core.NewAPIError("unauthorized")
+		rerr.StatusCode = http.StatusUnauthorized
+		return "", "", "", rerr
+	}
+
 	link, err := core.Decrypt(password, claims.Data.EncLink)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", core.NewMalformedTokenError(err)
 	}
 
 	id, path, err = LockedFileLink(link).Parse()
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", core.NewMalformedTokenError(err)
 	}
 
 	linkData.User = user

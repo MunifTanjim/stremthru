@@ -277,15 +277,19 @@ func handleStoreNewzStreamFile(w http.ResponseWriter, r *http.Request) {
 
 	token := r.PathValue("token")
 
-	_, id, path, err := stremthru.UnwrapNewzStreamToken(token)
+	user, id, path, err := stremthru.UnwrapNewzStreamToken(token)
 	if err != nil {
 		server.SendError(w, r, err)
 		return
 	}
 
-	nzbInfo, err := nzb_info.GetByHash(id)
+	nzbInfo, err := nzb_info.GetByHashForUser(id, user)
 	if err != nil {
 		server.SendError(w, r, err)
+		return
+	}
+	if nzbInfo == nil {
+		shared.ErrorNotFound(r).Send(w, r)
 		return
 	}
 	nzbFile, err := newznab.FetchNZBFromInfo(nzbInfo, ctx.Log)
