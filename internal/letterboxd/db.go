@@ -65,6 +65,11 @@ func (l *LetterboxdList) HasUnfetchedItems() bool {
 	return l.ItemCount > fetchedItemCount && fetchedItemCount < MAX_LIST_ITEM_COUNT
 }
 
+// IsSyncedAt reports whether the stored list is complete at the given source version.
+func (l *LetterboxdList) IsSyncedAt(version int64) bool {
+	return version == l.Version && !l.HasUnfetchedItems()
+}
+
 var ListColumn = struct {
 	Id          string
 	UserId      string
