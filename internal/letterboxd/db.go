@@ -70,6 +70,14 @@ func (l *LetterboxdList) IsSyncedAt(version int64) bool {
 	return version == l.Version && !l.HasUnfetchedItems()
 }
 
+func CountDistinctItems(items []LetterboxdItem) int {
+	ids := util.NewSet[string]()
+	for i := range items {
+		ids.Add(items[i].Id)
+	}
+	return ids.Size()
+}
+
 var ListColumn = struct {
 	Id          string
 	UserId      string

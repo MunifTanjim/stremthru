@@ -63,6 +63,22 @@ func TestIsSyncedAt(t *testing.T) {
 	}
 }
 
+func TestCountDistinctItems(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		items    []LetterboxdItem
+		expected int
+	}{
+		{"no items", nil, 0},
+		{"distinct items", testItems("a", "b", "c"), 3},
+		{"duplicate items", testItems("a", "b", "a"), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, CountDistinctItems(tc.items))
+		})
+	}
+}
+
 func TestTouchList(t *testing.T) {
 	setupTestDB(t)
 
