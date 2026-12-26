@@ -39,7 +39,15 @@ func (uri ConnectionURI) DSN(mods ...DSNModifier) string {
 	case "sqlite":
 		q := u.Query()
 		q.Set("mode", "rwc")
-		q.Set("_busy_timeout", "5000")
+		busyTimeout := q.Get("_busy_timeout")
+		if busyTimeout == "" {
+			busyTimeout = q.Get("_timeout")
+		}
+		if ms, err := strconv.Atoi(busyTimeout); err != nil || ms < 5000 {
+			busyTimeout = "5000"
+		}
+		q.Del("_timeout")
+		q.Set("_busy_timeout", busyTimeout)
 		q.Set("_cache_size", "-64000")
 		q.Set("_journal_mode", "WAL")
 		q.Set("_loc", "UTC")
