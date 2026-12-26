@@ -1,8 +1,10 @@
 package torznab
 
 import (
+	"cmp"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/MunifTanjim/stremthru/internal/torrent_info"
 	torznab_indexer_syncinfo "github.com/MunifTanjim/stremthru/internal/torznab/indexer/syncinfo"
 	"github.com/MunifTanjim/stremthru/internal/torznab/jackett"
+	"github.com/MunifTanjim/stremthru/internal/util"
 	"github.com/MunifTanjim/stremthru/internal/znab"
 )
 
@@ -72,6 +75,81 @@ func toFeedItem(tInfo torrent_info.TorrentInfo, imdbId string) FeedItem {
 		Year:        tInfo.Year,
 		IndexerName: jackett.GetIndexerName(tInfo.Indexer),
 	}
+}
+
+// parseTorrentInfos parses rows that were never parsed, or whose title
+// changed after the last parse. Rows marked for reparse after a parser upgrade
+// have an empty parser input and keep their old parsed fields, so they are
+// skipped. The database is not updated.
+func parseTorrentInfos(tInfos []torrent_info.TorrentInfo) {
+	for i := range tInfos {
+		tInfo := &tInfos[i]
+		if tInfo.ParserVersion == 0 || (tInfo.ParserInput != "" && !tInfo.IsParsed()) {
+			if err := tInfo.Parse(); err != nil {
+				log.Debug("failed to parse torrent title", "error", err, "title", tInfo.TorrentTitle)
+			}
+		}
+	}
+}
+
+// buildFeedItems orders the torrents and applies offset and limit. The order
+// keeps the imdb id order and is stable inside each imdb id, so offset and
+// limit page reliably. For season-only queries, packs for the requested season
+// go first, then its episodes, then torrents for other seasons, so that season
+// packs do not fall past the limit.
+func buildFeedItems(tInfos []torrent_info.TorrentInfo, imdbIds []string, imdbIDByHash map[string]string, q Query) []FeedItem {
+	season := util.SafeParseInt(q.Season, -1)
+	hasSeason := q.Ep == "" && season >= 0
+
+	if hasSeason {
+		parseTorrentInfos(tInfos)
+	}
+
+	imdbRankById := make(map[string]int, len(imdbIds))
+	for i, imdbId := range imdbIds {
+		imdbRankById[imdbId] = i
+	}
+	seasonRank := func(tInfo torrent_info.TorrentInfo) int {
+		if !hasSeason {
+			return 0
+		}
+		if len(tInfo.Seasons) > 0 && !slices.Contains(tInfo.Seasons, season) {
+			return 2
+		}
+		if len(tInfo.Episodes) > 0 {
+			return 1
+		}
+		return 0
+	}
+	slices.SortFunc(tInfos, func(a, b torrent_info.TorrentInfo) int {
+		if c := cmp.Compare(imdbRankById[imdbIDByHash[a.Hash]], imdbRankById[imdbIDByHash[b.Hash]]); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(seasonRank(a), seasonRank(b)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(b.Seeders, a.Seeders); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Hash, b.Hash)
+	})
+
+	if q.Offset > 0 {
+		tInfos = tInfos[min(q.Offset, len(tInfos)):]
+	}
+	if q.Limit > 0 {
+		tInfos = tInfos[:min(q.Limit, len(tInfos))]
+	}
+
+	if !hasSeason {
+		parseTorrentInfos(tInfos)
+	}
+
+	items := make([]FeedItem, 0, len(tInfos))
+	for _, tInfo := range tInfos {
+		items = append(items, toFeedItem(tInfo, imdbIDByHash[tInfo.Hash]))
+	}
+	return items
 }
 
 func (sti stremThruIndexer) Search(q Query) ([]FeedItem, error) {
@@ -170,24 +248,16 @@ func (sti stremThruIndexer) Search(q Query) ([]FeedItem, error) {
 		return nil, err
 	}
 
-	items := []FeedItem{}
+	tInfos := make([]torrent_info.TorrentInfo, 0, len(allHashes))
 	for _, hash := range allHashes {
 		tInfo, ok := tInfoByHash[hash]
 		if !ok || tInfo.Private {
 			continue
 		}
-		items = append(items, toFeedItem(tInfo, imdbIDByHash[hash]))
+		tInfos = append(tInfos, tInfo)
 	}
 
-	if q.Offset > 0 {
-		items = items[min(q.Offset, len(items)):]
-	}
-
-	if q.Limit > 0 {
-		items = items[:min(q.Limit, len(items))]
-	}
-
-	return items, nil
+	return buildFeedItems(tInfos, imdbIds, imdbIDByHash, q), nil
 }
 
 func (sti stremThruIndexer) Download(urlStr string) (io.ReadCloser, http.Header, error) {
