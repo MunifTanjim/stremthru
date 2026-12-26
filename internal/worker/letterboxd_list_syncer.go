@@ -51,7 +51,7 @@ func InitSyncLetterboxdList(conf *WorkerConfig) *Worker {
 
 				list := &res.Data
 
-				if list.Version != 0 && list.Version == l.Version {
+				if list.Version != 0 && l.IsSyncedAt(list.Version) {
 					log.Debug("list not modified upstream", "id", l.Id)
 					return nil
 				}
@@ -116,7 +116,7 @@ func InitSyncLetterboxdList(conf *WorkerConfig) *Worker {
 				}
 				list := &res.Data
 
-				if list.Version == l.Version {
+				if l.IsSyncedAt(list.Version) {
 					log.Debug("list not modified at source", "id", l.Id)
 					return nil
 				}
