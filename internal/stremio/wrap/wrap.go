@@ -87,8 +87,12 @@ func handleResource(w http.ResponseWriter, r *http.Request) {
 	case stremio.ResourceNameAddonCatalog:
 		ud.fetchAddonCatalog(ctx, w, r, contentType, id)
 	case stremio.ResourceNameCatalog:
-		res, err := ud.fetchCatalog(ctx, contentType, id, extra)
+		res, err := ud.fetchCatalog(ctx, r, contentType, id, extra)
 		if err != nil {
+			if isClientGone(r, err) {
+				ctx.Log.Debug("failed to fetch catalog", "error", err)
+				return
+			}
 			SendError(w, r, err)
 			return
 		}
@@ -111,7 +115,7 @@ func handleResource(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case stremio.ResourceNameSubtitles:
-		res, err := ud.fetchSubtitles(ctx, contentType, id, extra)
+		res, err := ud.fetchSubtitles(ctx, r, contentType, id, extra)
 		if err != nil {
 			SendError(w, r, err)
 			return

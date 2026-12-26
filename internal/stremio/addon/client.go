@@ -1,6 +1,7 @@
 package stremio_addon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,7 +16,6 @@ import (
 	"github.com/MunifTanjim/stremthru/internal/shared"
 	"github.com/MunifTanjim/stremthru/internal/util"
 	"github.com/MunifTanjim/stremthru/stremio"
-	"golang.org/x/sync/singleflight"
 )
 
 var DefaultHTTPClient = func() *http.Client {
@@ -147,7 +147,7 @@ func (c Client) Request(method string, url *url.URL, params request.Context, v a
 	return res, nil
 }
 
-func adjustClientIPHeader(params request.Ctx, clientIp string, r *http.Request) {
+func adjustClientIPHeader(params *request.Ctx, clientIp string, r *http.Request) {
 	if clientIp == "" {
 		if r != nil {
 			r.Header.Del("X-Client-Ip")
@@ -179,7 +179,7 @@ type GetManifestParams struct {
 }
 
 func (c Client) GetManifest(params *GetManifestParams) (request.APIResponse[stremio.Manifest], error) {
-	adjustClientIPHeader(params.Ctx, params.ClientIP, nil)
+	adjustClientIPHeader(&params.Ctx, params.ClientIP, nil)
 	response := &stremio.Manifest{}
 	res, err := c.Request("GET", params.BaseURL.JoinPath("manifest.json"), params, response)
 	if err == nil && !response.IsValid() {
@@ -196,18 +196,21 @@ type FetchStreamParams struct {
 	ClientIP string
 }
 
-var fetchStreamGroup singleflight.Group
+var fetchStreamGroup sharedCallGroup[request.APIResponse[stremio.StreamHandlerResponse]]
 
+// FetchStream shares the upstream request between concurrent calls for the
+// same URL; it is cancelled only once every caller's context is done.
 func (c Client) FetchStream(params *FetchStreamParams) (request.APIResponse[stremio.StreamHandlerResponse], error) {
 	path := "stream/" + params.Type + "/" + params.Id
 	url := params.BaseURL.JoinPath(path)
-	apiResponse, err, _ := fetchStreamGroup.Do(url.String(), func() (any, error) {
-		adjustClientIPHeader(params.Ctx, params.ClientIP, nil)
+	return fetchStreamGroup.Do(params.GetContext(), url.String(), func(ctx context.Context) (request.APIResponse[stremio.StreamHandlerResponse], error) {
+		p := *params
+		p.Context = ctx
+		adjustClientIPHeader(&p.Ctx, p.ClientIP, nil)
 		response := &stremio.StreamHandlerResponse{}
-		res, err := c.Request("GET", url, params, response)
+		res, err := c.Request("GET", url, &p, response)
 		return request.NewAPIResponse(res, *response), err
 	})
-	return apiResponse.(request.APIResponse[stremio.StreamHandlerResponse]), err
 }
 
 type FetchCatalogParams struct {
@@ -224,7 +227,7 @@ func (c Client) FetchCatalog(params *FetchCatalogParams) (request.APIResponse[st
 	if params.Extra != "" {
 		path = path + "/" + params.Extra
 	}
-	adjustClientIPHeader(params.Ctx, params.ClientIP, nil)
+	adjustClientIPHeader(&params.Ctx, params.ClientIP, nil)
 	response := &stremio.CatalogHandlerResponse{}
 	res, err := c.Request("GET", params.BaseURL.JoinPath(path), params, response)
 	return request.NewAPIResponse(res, *response), err
@@ -240,7 +243,7 @@ type FetchMetaParams struct {
 
 func (c Client) FetchMeta(params *FetchMetaParams) (request.APIResponse[stremio.MetaHandlerResponse], error) {
 	path := "meta/" + params.Type + "/" + params.Id
-	adjustClientIPHeader(params.Ctx, params.ClientIP, nil)
+	adjustClientIPHeader(&params.Ctx, params.ClientIP, nil)
 	response := &stremio.MetaHandlerResponse{}
 	res, err := c.Request("GET", params.BaseURL.JoinPath(path), params, response)
 	return request.NewAPIResponse(res, *response), err
@@ -260,7 +263,7 @@ func (c Client) FetchSubtitles(params *FetchSubtitlesParams) (request.APIRespons
 	if params.Extra != "" {
 		path = path + "/" + params.Extra
 	}
-	adjustClientIPHeader(params.Ctx, params.ClientIP, nil)
+	adjustClientIPHeader(&params.Ctx, params.ClientIP, nil)
 	response := &stremio.SubtitlesHandlerResponse{}
 	res, err := c.Request("GET", params.BaseURL.JoinPath(path), params, response)
 	return request.NewAPIResponse(res, *response), err
@@ -281,7 +284,7 @@ func (c Client) ProxyResource(w http.ResponseWriter, r *http.Request, params *Pr
 	if params.Extra != "" {
 		path = path + "/" + params.Extra
 	}
-	adjustClientIPHeader(params.Ctx, params.ClientIP, r)
+	adjustClientIPHeader(&params.Ctx, params.ClientIP, r)
 	w.Header().Del("Access-Control-Allow-Origin")
 	shared.ProxyResponse(w, r, params.BaseURL.JoinPath(path).String(), config.TUNNEL_TYPE_AUTO)
 }
