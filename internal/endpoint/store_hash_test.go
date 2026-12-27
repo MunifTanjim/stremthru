@@ -65,11 +65,17 @@ func newStoreHashRequest() *http.Request {
 func TestCheckMagnetLowercasesHashes(t *testing.T) {
 	ctx := setupStoreHashTest(t)
 
-	data, err := checkMagnet(newStoreHashRequest(), ctx, []string{testHash}, "", false)
-	require.NoError(t, err)
-	require.Len(t, data.Items, 1)
-	assert.Equal(t, testHash, data.Items[0].Hash)
-	assert.Equal(t, testTitle, data.Items[0].Name)
+	for _, input := range []string{
+		testHash,
+		strings.ToUpper(testHash),
+		"magnet:?xt=urn:btih:" + strings.ToUpper(testHash) + "&dn=x",
+	} {
+		data, err := checkMagnet(newStoreHashRequest(), ctx, []string{input}, "", false)
+		require.NoError(t, err)
+		require.Len(t, data.Items, 1)
+		assert.Equal(t, testHash, data.Items[0].Hash, input)
+		assert.Equal(t, testTitle, data.Items[0].Name, input)
+	}
 }
 
 func TestListMagnetsLowercasesHashes(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/MunifTanjim/stremthru/core"
 	"github.com/MunifTanjim/stremthru/internal/buddy"
 	"github.com/MunifTanjim/stremthru/internal/config"
 	"github.com/MunifTanjim/stremthru/internal/kv"
@@ -50,7 +51,13 @@ func checkMagnet(r *http.Request, ctx *storecontext.Context, magnets []string, s
 
 	basicInfoByHashCh := make(chan map[string]torrent_info.BasicInfo, 1)
 	go func() {
-		data, err := torrent_info.GetBasicInfoByHash(magnets)
+		hashes := make([]string, 0, len(magnets))
+		for _, m := range magnets {
+			if magnet, err := core.ParseMagnetLink(m); err == nil && magnet.Hash != "" {
+				hashes = append(hashes, magnet.Hash)
+			}
+		}
+		data, err := torrent_info.GetBasicInfoByHash(hashes)
 		if err != nil {
 			log.Error("failed to get basic info by hashes", "error", err)
 		}
