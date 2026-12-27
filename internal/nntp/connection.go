@@ -8,6 +8,7 @@
 package nntp
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -29,16 +30,6 @@ type ConnectionConfig struct {
 	Deadline      time.Time
 	DialTimeout   time.Duration
 	KeepAliveTime time.Duration
-}
-
-func (c *ConnectionConfig) setDefaults() {
-	if c.DialTimeout == 0 {
-		c.DialTimeout = 30 * time.Second
-	}
-
-	if c.KeepAliveTime == 0 {
-		c.KeepAliveTime = 5 * time.Minute
-	}
 }
 
 type Connection struct {
@@ -95,12 +86,10 @@ func (c *Connection) Connect(ctx context.Context, config *ConnectionConfig) erro
 		return nil
 	}
 
-	config.setDefaults()
-
 	address := fmt.Sprintf("%s:%d", config.Host, config.Port)
 
-	dialTimeout := config.DialTimeout
-	keepAliveTime := config.KeepAliveTime
+	dialTimeout := cmp.Or(config.DialTimeout, 30*time.Second)
+	keepAliveTime := cmp.Or(config.KeepAliveTime, 5*time.Minute)
 
 	dialer := net.Dialer{
 		Timeout: dialTimeout,
