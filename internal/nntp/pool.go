@@ -82,9 +82,6 @@ type Pool struct {
 }
 
 func (p *Pool) Id() string {
-	if p.id == "" {
-		p.id = p.config.Id()
-	}
 	return p.id
 }
 
@@ -117,6 +114,7 @@ func NewPool(config *PoolConfig) (*Pool, error) {
 
 	p := &Pool{
 		Log:     config.Log,
+		id:      config.Id(),
 		config:  config,
 		state:   PoolStateOnline,
 		closeCh: make(chan struct{}),
