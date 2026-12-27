@@ -535,13 +535,6 @@ func UnwrapNewzStreamToken(encodedToken string) (user, id, path string, err erro
 	}, encodedToken, claims)
 
 	if err != nil {
-		if errors.Is(err, jwt.ErrTokenInvalidClaims) {
-			rerr := core.NewAPIError("unauthorized")
-			rerr.StatusCode = http.StatusUnauthorized
-			rerr.Cause = err
-			err = rerr
-		}
-
 		return "", "", "", err
 	}
 
