@@ -210,6 +210,13 @@ var proxyHttpClientByTunnelType = map[config.TunnelType]*http.Client{
 }
 
 func ProxyResponse(w http.ResponseWriter, r *http.Request, url string, tunnelType config.TunnelType) (bytesWritten int64, err error) {
+	return ProxyResponseWithHeaders(w, r, url, tunnelType, nil)
+}
+
+// ProxyResponseWithHeaders copies the headers from r, without ip headers, to
+// the upstream request. Each key in header then replaces any same-named
+// header copied from r.
+func ProxyResponseWithHeaders(w http.ResponseWriter, r *http.Request, url string, tunnelType config.TunnelType, header http.Header) (bytesWritten int64, err error) {
 	proxyHttpClient, ok := proxyHttpClientByTunnelType[tunnelType]
 	if !ok {
 		SendError(w, r, ErrorBadRequest(r, "invalid tunnel type"))
@@ -225,6 +232,9 @@ func ProxyResponse(w http.ResponseWriter, r *http.Request, url string, tunnelTyp
 	}
 
 	copyHeaders(r.Header, request.Header, true)
+	for key, values := range header {
+		request.Header[http.CanonicalHeaderKey(key)] = values
+	}
 
 	response, err := proxyHttpClient.Do(request)
 	if err != nil {

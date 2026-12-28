@@ -147,29 +147,16 @@ func (c Client) Request(method string, url *url.URL, params request.Context, v a
 	return res, nil
 }
 
-func adjustClientIPHeader(params *request.Ctx, clientIp string, r *http.Request) {
+func adjustClientIPHeader(params *request.Ctx, clientIp string) {
 	if clientIp == "" {
-		if r != nil {
-			r.Header.Del("X-Client-Ip")
-			r.Header.Del("X-Forwarded-For")
-			r.Header.Del("X-Real-IP")
-		}
 		return
 	}
-
 	if params.Headers == nil {
 		params.Headers = &http.Header{}
 	}
-
-	if clientIp == "" {
-		params.Headers.Del("X-Client-Ip")
-		params.Headers.Del("X-Forwarded-For")
-		params.Headers.Del("X-Real-IP")
-	} else {
-		params.Headers.Set("X-Client-Ip", clientIp)
-		params.Headers.Set("X-Forwarded-For", clientIp)
-		params.Headers.Set("X-Real-IP", clientIp)
-	}
+	params.Headers.Set("X-Client-Ip", clientIp)
+	params.Headers.Set("X-Forwarded-For", clientIp)
+	params.Headers.Set("X-Real-IP", clientIp)
 }
 
 type GetManifestParams struct {
@@ -179,7 +166,7 @@ type GetManifestParams struct {
 }
 
 func (c Client) GetManifest(params *GetManifestParams) (request.APIResponse[stremio.Manifest], error) {
-	adjustClientIPHeader(&params.Ctx, params.ClientIP, nil)
+	adjustClientIPHeader(&params.Ctx, params.ClientIP)
 	response := &stremio.Manifest{}
 	res, err := c.Request("GET", params.BaseURL.JoinPath("manifest.json"), params, response)
 	if err == nil && !response.IsValid() {
@@ -202,7 +189,7 @@ func (c Client) FetchStream(params *FetchStreamParams) (request.APIResponse[stre
 	path := "stream/" + params.Type + "/" + params.Id
 	url := params.BaseURL.JoinPath(path)
 	apiResponse, err, _ := fetchStreamGroup.Do(url.String(), func() (any, error) {
-		adjustClientIPHeader(&params.Ctx, params.ClientIP, nil)
+		adjustClientIPHeader(&params.Ctx, params.ClientIP)
 		response := &stremio.StreamHandlerResponse{}
 		res, err := c.Request("GET", url, params, response)
 		return request.NewAPIResponse(res, *response), err
@@ -224,7 +211,7 @@ func (c Client) FetchCatalog(params *FetchCatalogParams) (request.APIResponse[st
 	if params.Extra != "" {
 		path = path + "/" + params.Extra
 	}
-	adjustClientIPHeader(&params.Ctx, params.ClientIP, nil)
+	adjustClientIPHeader(&params.Ctx, params.ClientIP)
 	response := &stremio.CatalogHandlerResponse{}
 	res, err := c.Request("GET", params.BaseURL.JoinPath(path), params, response)
 	return request.NewAPIResponse(res, *response), err
@@ -240,7 +227,7 @@ type FetchMetaParams struct {
 
 func (c Client) FetchMeta(params *FetchMetaParams) (request.APIResponse[stremio.MetaHandlerResponse], error) {
 	path := "meta/" + params.Type + "/" + params.Id
-	adjustClientIPHeader(&params.Ctx, params.ClientIP, nil)
+	adjustClientIPHeader(&params.Ctx, params.ClientIP)
 	response := &stremio.MetaHandlerResponse{}
 	res, err := c.Request("GET", params.BaseURL.JoinPath(path), params, response)
 	return request.NewAPIResponse(res, *response), err
@@ -260,7 +247,7 @@ func (c Client) FetchSubtitles(params *FetchSubtitlesParams) (request.APIRespons
 	if params.Extra != "" {
 		path = path + "/" + params.Extra
 	}
-	adjustClientIPHeader(&params.Ctx, params.ClientIP, nil)
+	adjustClientIPHeader(&params.Ctx, params.ClientIP)
 	response := &stremio.SubtitlesHandlerResponse{}
 	res, err := c.Request("GET", params.BaseURL.JoinPath(path), params, response)
 	return request.NewAPIResponse(res, *response), err
@@ -281,9 +268,13 @@ func (c Client) ProxyResource(w http.ResponseWriter, r *http.Request, params *Pr
 	if params.Extra != "" {
 		path = path + "/" + params.Extra
 	}
-	adjustClientIPHeader(&params.Ctx, params.ClientIP, r)
+	adjustClientIPHeader(&params.Ctx, params.ClientIP)
+	var header http.Header
+	if params.Headers != nil {
+		header = *params.Headers
+	}
 	w.Header().Del("Access-Control-Allow-Origin")
-	shared.ProxyResponse(w, r, params.BaseURL.JoinPath(path).String(), config.TUNNEL_TYPE_AUTO)
+	shared.ProxyResponseWithHeaders(w, r, params.BaseURL.JoinPath(path).String(), config.TUNNEL_TYPE_AUTO, header)
 }
 
 func NormalizeManifestURL(manifestUrl string) (string, error) {
