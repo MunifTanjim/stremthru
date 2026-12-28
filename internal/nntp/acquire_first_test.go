@@ -28,23 +28,40 @@ func TestAcquireFirst(t *testing.T) {
 		assert.Nil(t, conn)
 	})
 
-	t.Run("LateConnectionsGoBack", func(t *testing.T) {
+	t.Run("LeavesNoneAcquired", func(t *testing.T) {
 		_, poolA := newHealthCheckTestPool(t)
 		_, poolB := newHealthCheckTestPool(t)
 		pools := []*Pool{poolA, poolB}
 
-		// Both pools have a free connection, so the waiter on the pool that
-		// loses often acquires one too.
-		const calls = 100
-		for range calls {
+		for range 100 {
 			conn, err := AcquireFirst(t.Context(), pools)
 			require.NoError(t, err)
 			conn.Release()
 			requireNoneAcquired(t, pools...)
 		}
 
-		acquired := poolA.Stat().AcquireCount() + poolB.Stat().AcquireCount()
-		require.Greater(t, acquired, int64(calls), "some connections were acquired late")
+		assert.Equal(t, int32(1), poolA.Stat().TotalResources())
+		assert.Equal(t, int32(1), poolB.Stat().TotalResources())
+	})
+
+	t.Run("LateConnectionsGoBack", func(t *testing.T) {
+		serverA, poolA := newHealthCheckTestPool(t)
+		serverB, poolB := newHealthCheckTestPool(t)
+		useOnce(t, poolB, readBody)
+		serverB.ClearRequestCommands()
+
+		// A connection is acquired late only when the wait is not canceled
+		// first, which depends on scheduling. So release them directly.
+		connA, err := poolA.Acquire(t.Context())
+		require.NoError(t, err)
+		connB, err := poolB.Acquire(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, serverA.GetRequestCommands().Count("DATE"), "new connection is health checked")
+		require.Equal(t, 0, serverB.GetRequestCommands().Count("DATE"), "reused connection skips the health check")
+
+		ReleaseAcquired(connA, connB)
+
+		requireNoneAcquired(t, poolA, poolB)
 		assert.Equal(t, int32(1), poolA.Stat().TotalResources())
 		assert.Equal(t, int32(1), poolB.Stat().TotalResources())
 	})
