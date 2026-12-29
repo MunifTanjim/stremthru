@@ -2,8 +2,10 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -373,6 +375,9 @@ func (ipr *IPResolver) validate() {
 	}
 }
 
+// ipCheckerMaxBody allows one IPv6 literal plus whitespace.
+const ipCheckerMaxBody = 64
+
 func (ipr *IPResolver) getIpFrom(client *http.Client, checker string) (string, error) {
 	var checkUrl string
 	switch checker {
@@ -402,15 +407,22 @@ func (ipr *IPResolver) getIpFrom(client *http.Client, checker string) (string, e
 		return "", err
 	}
 	defer res.Body.Close()
-	body, err := io.ReadAll(res.Body)
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d from ip checker: %s", res.StatusCode, checker)
+	}
+	// Read one extra byte to detect truncation.
+	body, err := io.ReadAll(io.LimitReader(res.Body, ipCheckerMaxBody+1))
 	if err != nil {
 		return "", err
 	}
-	ip := strings.TrimSpace(string(body))
-	if ip == "" {
-		return "", errors.New("empty response from ip checker: " + checker)
+	if len(body) > ipCheckerMaxBody {
+		return "", errors.New("oversized response from ip checker: " + checker)
 	}
-	return ip, nil
+	ip := net.ParseIP(strings.TrimSpace(string(body)))
+	if ip == nil {
+		return "", errors.New("invalid address from ip checker: " + checker)
+	}
+	return ip.String(), nil
 }
 
 func (ipr *IPResolver) GetIP(client *http.Client) (string, error) {
