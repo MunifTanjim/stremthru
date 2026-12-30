@@ -1,5 +1,85 @@
 # Changelog
 
+## [0.107.0](https://github.com/MunifTanjim/stremthru/compare/0.106.0...0.107.0) (2026-12-30)
+
+
+### Features
+
+* **debug:** add database pool stats endpoint ([166c8f2](https://github.com/MunifTanjim/stremthru/commit/166c8f25c6966d91f1072510a01ac3a68aedba31))
+
+
+### Bug Fixes
+
+* **anidb:** read tvdb episode map index under lock ([39c55b0](https://github.com/MunifTanjim/stremthru/commit/39c55b00b2751f69312bf2c0f3bb4138e5e0e2a5))
+* **cache:** lock CachedValue reloads ([8b4e338](https://github.com/MunifTanjim/stremthru/commit/8b4e338923122d2314614829cbdcd2503a16308e))
+* **config:** detect machine ip once and read tunnel ip maps under lock ([48a6148](https://github.com/MunifTanjim/stremthru/commit/48a6148f81e6cacfadbe55f9c425f8ecec717fd4))
+* **config:** stop content proxy lookups writing to shared maps ([eb4439b](https://github.com/MunifTanjim/stremthru/commit/eb4439ba01c0a028d86475463853100c9ae6108b))
+* **db:** respect sqlite busy timeout from uri with 5000ms minimum ([8828053](https://github.com/MunifTanjim/stremthru/commit/8828053f0fed38568f3c6f505318cacd246d6639))
+* **endpoint:** normalize magnet input for name lookup in magnet check ([cffaf01](https://github.com/MunifTanjim/stremthru/commit/cffaf01fcd8a8a154c226ec7bd4fb721b07221a0))
+* **endpoint:** return lowercase hashes from magnet check and list ([f1be247](https://github.com/MunifTanjim/stremthru/commit/f1be24710df40b8ddaedf7ed6f82fa4d524e213f))
+* **letterboxd:** cap list item count to fetched items after full sync ([cc45368](https://github.com/MunifTanjim/stremthru/commit/cc453685e53d154ce7abd53384822a5814637496))
+* **letterboxd:** fetch remaining list items when version is unchanged ([d9679e8](https://github.com/MunifTanjim/stremthru/commit/d9679e8d127e07367a741b28aea6d739b3920a64))
+* **letterboxd:** refresh list timestamp when version is unchanged ([fc399f0](https://github.com/MunifTanjim/stremthru/commit/fc399f023570181d062a79769aeb4fa9a864bc73))
+* **nntp:** destroy connections that fail the health check ([900d96e](https://github.com/MunifTanjim/stremthru/commit/900d96e79f3405276b20d79ca0a5c2ecd49d2745))
+* **nntp:** do not mutate shared config in Connect ([04ae32d](https://github.com/MunifTanjim/stremthru/commit/04ae32dc6ab364d953cee1f17476984907e741ba))
+* **nntp:** set pool id once in NewPool ([30dff63](https://github.com/MunifTanjim/stremthru/commit/30dff63d30cd7119732012bfd6b36e8794396e9d))
+* **nntp:** stop marking providers offline when the caller's context ends ([6d4204d](https://github.com/MunifTanjim/stremthru/commit/6d4204d88cd48c43e39ed9c1d9d49f0f0d67c7b2))
+* **ratelimit:** share one limiter per id on concurrent first use ([cf74cf1](https://github.com/MunifTanjim/stremthru/commit/cf74cf14d412c8bb7767b31185bd2a83907a003a))
+* set read header and idle timeouts on the http server ([3a9a3c5](https://github.com/MunifTanjim/stremthru/commit/3a9a3c5cdff68651e2221e3c5a297168d74a3ba3))
+* **shared:** expire cached proxy tokens and reject unknown tunnel types ([9892c70](https://github.com/MunifTanjim/stremthru/commit/9892c70a14905a41b21e8eab6d44cde41d0b542d))
+* **store/realdebrid:** copy cached id sets before changing them ([ecf05fc](https://github.com/MunifTanjim/stremthru/commit/ecf05fcf58962fbf682d9631d1dfd22f963f39dd))
+* **stremio/addon:** forward client ip headers on proxied resources ([57a1ec3](https://github.com/MunifTanjim/stremthru/commit/57a1ec343255acb0a177a533f9915b323a458e73))
+* **stremio/addon:** forward client ip headers to upstream addons ([5d81d60](https://github.com/MunifTanjim/stremthru/commit/5d81d603ff5b6d0fd8a7f03b88e7597bd2c866a5))
+* **stremio/store:** keep meta, season and episode per goroutine in stream handler ([1e0cdc5](https://github.com/MunifTanjim/stremthru/commit/1e0cdc5359816e32be7ec1b6940d9cdadca0c077))
+* **stremio/wrap:** copy shared behavior hints before setting filename ([69519ab](https://github.com/MunifTanjim/stremthru/commit/69519ab729e91196743f387b1d0c6ec6687be447))
+* **torrent_info:** include torrent_stream season packs for season-only strem ids ([924285c](https://github.com/MunifTanjim/stremthru/commit/924285c47a2309e51e943b77d2bfdaf3a9ee0de2))
+* **torznab:** sort results so season packs survive the limit ([0968be5](https://github.com/MunifTanjim/stremthru/commit/0968be5183ef58e1756886af15d9c64f47942de5))
+* **usenet/nzb:** compute file sizes at parse time ([412da8d](https://github.com/MunifTanjim/stremthru/commit/412da8df8ae735420810e123c521ead638ba3b44))
+* **usenet/pool:** decouple shared segment fetch from first caller context ([29fcc51](https://github.com/MunifTanjim/stremthru/commit/29fcc517b9f7c7b5447408fdffd1f4615f066670))
+* validate IP checker responses before accepting an address ([5bf8163](https://github.com/MunifTanjim/stremthru/commit/5bf816391cbbc58513af10355f505cafb97742bf))
+
+
+### Performance Improvements
+
+* **buddy:** precompile strem id regex in CheckMagnet ([9077fb0](https://github.com/MunifTanjim/stremthru/commit/9077fb0dc23af99c8ac38d64392a1c7bdecf9e5a))
+* **cache:** pool disk cache encode buffers ([cbd31b6](https://github.com/MunifTanjim/stremthru/commit/cbd31b649e4ab6e859aa76ff64a36d651f80ffee))
+* **cache:** skip disk on index misses and decode from the file ([9af801a](https://github.com/MunifTanjim/stremthru/commit/9af801a6160cbaa4e06e1d03872437f7717eb748))
+* **config:** enable keep-alive for outbound http connections ([827fd8e](https://github.com/MunifTanjim/stremthru/commit/827fd8e43191b4f66d5feae852e12ef7470d4116))
+* **core:** avoid allocations in client ip detection ([c1eeddf](https://github.com/MunifTanjim/stremthru/commit/c1eeddf626e798f367ac40950189f687f1295456))
+* **core:** cache aes-gcm cipher per secret ([0661c78](https://github.com/MunifTanjim/stremthru/commit/0661c785336bdf4d363003878d1545b465278878))
+* **db:** keep idle sqlite connections warm ([f708d83](https://github.com/MunifTanjim/stremthru/commit/f708d83b385ddc5ce62182e1a50d4143c1bc19de))
+* **logger:** bind logger attributes lazily ([dcf791f](https://github.com/MunifTanjim/stremthru/commit/dcf791ffd0f5b026dfe24544346e048449e571c0))
+* **nntp:** keep busy pooled connections past keep-alive time ([f4a9924](https://github.com/MunifTanjim/stremthru/commit/f4a9924d242eb2ceea9b6121246b91ee912383f7))
+* **nntp:** skip date health check for recently released connections ([57da409](https://github.com/MunifTanjim/stremthru/commit/57da4090b0b3421c706daa0e71b9b3123ba63404))
+* **proxy:** copy headers without lowercasing each key ([7e691a7](https://github.com/MunifTanjim/stremthru/commit/7e691a76b7cc41d3c3be74ea9d34e2e692ff6370))
+* **proxy:** join proxy link path once ([abc97c9](https://github.com/MunifTanjim/stremthru/commit/abc97c9852449a637562575b3227e847728a043b))
+* **proxy:** pool the response copy buffer ([d4d38a1](https://github.com/MunifTanjim/stremthru/commit/d4d38a106abc3263c23d0ae3071bb0f5324db478))
+* **request:** pre-size response body from content-length ([ef5f5cb](https://github.com/MunifTanjim/stremthru/commit/ef5f5cbadbbd8e908a222dc56fd369cfb9b85563))
+* **server:** skip building disabled request logs ([65f1e79](https://github.com/MunifTanjim/stremthru/commit/65f1e79c5389e20ca7b25c47dbe04c4552dbebcd))
+* **store:** precompute multipart form memory limit ([6318885](https://github.com/MunifTanjim/stremthru/commit/6318885102d5a286da910f70b89e271bcbfd6eb8))
+* **stremio/torz:** reuse title parse for extractor result ([df0371f](https://github.com/MunifTanjim/stremthru/commit/df0371f3cdee27f779d951bb088e46f2daa30369))
+* **stremio/transformer:** avoid embedded field lookup for ptt fields in templates ([fd09e8c](https://github.com/MunifTanjim/stremthru/commit/fd09e8cbe2febad0c709abea7b3f9bacbac1b78b))
+* **stremio/transformer:** memoize parsed extractors, templates and filters ([5acb999](https://github.com/MunifTanjim/stremthru/commit/5acb99973b5a6302f0d5f74d652d38d60d6fc6ad))
+* **stremio/transformer:** pool template buffers and collapse newlines without regex ([f4e8760](https://github.com/MunifTanjim/stremthru/commit/f4e876052ff0d7abf21785ac62ae0ee65666acb8))
+* **stremio/transformer:** precompute stream sort keys ([623a07a](https://github.com/MunifTanjim/stremthru/commit/623a07a4544b5ce51422fc5316ed381c8888e862))
+* **stremio/wrap:** preallocate stream slices ([0efc882](https://github.com/MunifTanjim/stremthru/commit/0efc882a573fca042a3d092fe33b88423dcd06d2))
+* **stremio:** normalize query titles once per request ([49ca33a](https://github.com/MunifTanjim/stremthru/commit/49ca33a75e1403c50064188ca3170b53fe1fd8c2))
+* **stremio:** render store-independent descriptions once per stream ([086e2e1](https://github.com/MunifTanjim/stremthru/commit/086e2e1f990723f05019ee8a504c398d7c2e3975))
+* **torrent_info:** decode torrentio hostname once ([eb8f244](https://github.com/MunifTanjim/stremthru/commit/eb8f24428ac40fb0d3fdb379fa5cd6e04090968a))
+* **usenet/pool:** allocate provider excluder maps on first write ([fbceba3](https://github.com/MunifTanjim/stremthru/commit/fbceba377ad4602c07e5b423994853df6bcb4182))
+* **usenet/pool:** binary-search segment estimates ([f618682](https://github.com/MunifTanjim/stremthru/commit/f61868204176f802667586cbbbe903a367ab86de))
+* **usenet/pool:** decode yenc straight into the segment buffer ([8846321](https://github.com/MunifTanjim/stremthru/commit/88463214259e33f76c8d8ed61e549bf3b667852d))
+* **usenet/pool:** end nntp response before releasing the connection ([8d0d760](https://github.com/MunifTanjim/stremthru/commit/8d0d7600e2aabac50bade7b8a08e5a1ef2be31ec))
+* **usenet/pool:** read rar archives through a 64 KB buffer ([1ad1e86](https://github.com/MunifTanjim/stremthru/commit/1ad1e86980cd677face6394d8920b82cb0086d30))
+* **usenet/pool:** reuse the first segment and cache volume sizes within a request ([592ef81](https://github.com/MunifTanjim/stremthru/commit/592ef81b185f1c024ae5c8a1c7d9aac384a7675d))
+* **usenet/pool:** skip building log arguments for disabled levels ([20b450b](https://github.com/MunifTanjim/stremthru/commit/20b450b00c1dd958ae42274a3b8d1cefafc5a220))
+* **usenet/pool:** skip bytes without copying on seek ([f1d59b2](https://github.com/MunifTanjim/stremthru/commit/f1d59b2146fac33f2d3ae1f6ff8ef5b2669ace7e))
+* **usenet/pool:** skip copying the first segment to read rar volume info ([8ffc7d5](https://github.com/MunifTanjim/stremthru/commit/8ffc7d50a312ff9ebbf420e7ea5e18b370eda242))
+* **usenet/pool:** wait on every candidate provider for a connection ([fa6925a](https://github.com/MunifTanjim/stremthru/commit/fa6925ab248b6938bdf6f932eb9414447cf36220))
+* **usenet/webdav:** read the nzb info listing once per request ([50eb0f2](https://github.com/MunifTanjim/stremthru/commit/50eb0f290ad1e08d080bb5ea5eeb3e6e5c16eba5))
+* **util:** add ascii fast path to string normalizer ([de0bde7](https://github.com/MunifTanjim/stremthru/commit/de0bde77fc228621ad1ef4bbc95f8fe86c9f7737))
+* **util:** parse sizes without regex ([3df1dc3](https://github.com/MunifTanjim/stremthru/commit/3df1dc38b26021b294e376c0a2d7e8c2a08fa3f8))
+
 ## [0.106.0](https://github.com/MunifTanjim/stremthru/compare/0.105.4...0.106.0) (2026-12-05)
 
 
