@@ -5,4 +5,5 @@ export type {
   StoreNewzStatus,
   StoreTorzStatus,
   StoreUserSubscriptionStatus,
+  StremThruStoreMagnetMedia,
 } from "./types";

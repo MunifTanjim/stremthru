@@ -4,6 +4,7 @@ import {
   StoreNewzStatus,
   StoreTorzStatus,
   StoreUserSubscriptionStatus,
+  StremThruStoreMagnetMedia,
 } from "./types";
 import { VERSION } from "./version";
 
@@ -47,16 +48,18 @@ class StremThruStore {
   async addMagnet({
     clientIp = this.#clientIp,
     magnet,
+    media,
     torrent,
   }: {
     clientIp?: string;
+    media?: StremThruStoreMagnetMedia;
   } & (
     | { magnet: string; torrent?: never }
     | { magnet?: never; torrent: File | string }
   )) {
     let body: FormData | Record<string, unknown>;
     if (magnet) {
-      body = { magnet };
+      body = { magnet, ...(media ? { media } : {}) };
     } else if (typeof torrent === "string") {
       body = { torrent };
     } else {
