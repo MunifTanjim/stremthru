@@ -504,9 +504,11 @@ type unwrappedNewzStreamTokenData struct {
 	FilePath string `json:"fp"`
 }
 
+const newzStreamTokenDataCacheLifetime = 30 * time.Minute
+
 var newzStreamTokenDataCache = cache.NewCache[unwrappedNewzStreamTokenData](&cache.CacheConfig{
 	Name:     "store:stremthru:newz-stream-token",
-	Lifetime: 30 * time.Minute,
+	Lifetime: newzStreamTokenDataCacheLifetime,
 })
 
 func getUserCredsFromJWT(t *jwt.Token) (user, password string, err error) {
@@ -559,7 +561,13 @@ func UnwrapNewzStreamToken(encodedToken string) (user, id, path string, err erro
 	linkData.ID = id
 	linkData.FilePath = path
 
-	newzStreamTokenDataCache.Add(encodedToken, *linkData)
+	lifetime := newzStreamTokenDataCacheLifetime
+	if claims.ExpiresAt != nil {
+		lifetime = min(lifetime, time.Until(claims.ExpiresAt.Time))
+	}
+	if lifetime > 0 {
+		newzStreamTokenDataCache.AddWithLifetime(encodedToken, *linkData, lifetime)
+	}
 
 	return linkData.User, linkData.ID, linkData.FilePath, nil
 }
