@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"io"
+	"net/http"
 
 	"github.com/MunifTanjim/stremthru/internal/util"
 	"github.com/golang-jwt/jwt/v5"
@@ -110,7 +111,14 @@ func CreateJWT[T any](secret string, claims JWTClaims[T]) (string, error) {
 func ParseJWT[T any](secretFunc jwt.Keyfunc, encodedToken string, claims *JWTClaims[T], options ...jwt.ParserOption) (*jwt.Token, error) {
 	token, err := jwt.ParseWithClaims(encodedToken, claims, secretFunc, options...)
 	if err != nil {
-		return nil, err
+		rerr := NewAPIError("unauthorized")
+		rerr.StatusCode = http.StatusUnauthorized
+		if errors.Is(err, jwt.ErrTokenMalformed) {
+			rerr.Msg = "malformed token"
+			rerr.StatusCode = http.StatusBadRequest
+		}
+		rerr.Cause = err
+		return nil, rerr
 	}
 
 	if !token.Valid {

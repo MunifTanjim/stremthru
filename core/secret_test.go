@@ -2,9 +2,12 @@ package core
 
 import (
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -54,4 +57,43 @@ func TestEncryptDecryptConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestParseJWTErrorStatus(t *testing.T) {
+	type data struct{}
+
+	createToken := func(secret string, expiresIn time.Duration) string {
+		token, err := CreateJWT(secret, JWTClaims[data]{
+			RegisteredClaims: jwt.RegisteredClaims{
+				ExpiresAt: jwt.NewNumericDate(time.Now().Add(expiresIn)),
+			},
+		})
+		assert.NoError(t, err)
+		return token
+	}
+
+	for _, tc := range []struct {
+		name       string
+		token      string
+		statusCode int
+	}{
+		{"malformed", "not-a-token", http.StatusBadRequest},
+		{"wrong signature", createToken("other-secret", time.Hour), http.StatusUnauthorized},
+		{"expired", createToken("test-secret", -time.Hour), http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseJWT(func(*jwt.Token) (any, error) {
+				return []byte("test-secret"), nil
+			}, tc.token, &JWTClaims[data]{})
+			var apiErr *APIError
+			if assert.ErrorAs(t, err, &apiErr) {
+				assert.Equal(t, tc.statusCode, apiErr.StatusCode)
+			}
+		})
+	}
+
+	_, err := ParseJWT(func(*jwt.Token) (any, error) {
+		return []byte("test-secret"), nil
+	}, createToken("test-secret", time.Hour), &JWTClaims[data]{})
+	assert.NoError(t, err)
 }

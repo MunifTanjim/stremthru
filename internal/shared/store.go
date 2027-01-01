@@ -2,7 +2,6 @@ package shared
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -288,11 +287,14 @@ func UnwrapProxyLinkToken(encodedToken string) (user string, link string, header
 	var expiresAt *jwt.NumericDate
 	if encodedBlob, ok := strings.CutPrefix(encodedToken, "base64."); ok {
 		blob, err := util.Base64DecodeToByte(encodedBlob)
-		if err != nil {
-			return "", "", nil, "", err
+		if err == nil {
+			err = json.Unmarshal(blob, proxyLink)
 		}
-		if err := json.Unmarshal(blob, proxyLink); err != nil {
-			return "", "", nil, "", err
+		if err != nil {
+			rerr := core.NewAPIError("malformed token")
+			rerr.StatusCode = http.StatusBadRequest
+			rerr.Cause = err
+			return "", "", nil, "", rerr
 		}
 		user, pass, _ := strings.Cut(proxyLink.User, ":")
 		if pass == "" || pass != config.Auth.GetPassword(user) {
@@ -310,13 +312,6 @@ func UnwrapProxyLinkToken(encodedToken string) (user string, link string, header
 		}, encodedToken, claims)
 
 		if err != nil {
-			if errors.Is(err, jwt.ErrTokenInvalidClaims) {
-				rerr := core.NewAPIError("unauthorized")
-				rerr.StatusCode = http.StatusUnauthorized
-				rerr.Cause = err
-				err = rerr
-			}
-
 			return "", "", nil, "", err
 		}
 
