@@ -144,61 +144,45 @@ type proxyLinkData struct {
 }
 
 func CreateProxyLink(r *http.Request, link string, headers map[string]string, tunnelType config.TunnelType, expiresIn time.Duration, user, password string, shouldEncrypt bool, filename string) (string, error) {
-	var encodedToken string
+	linkBlob := link
+	if headers != nil {
+		for k, v := range headers {
+			linkBlob += "\n" + k + ": " + v
+		}
+	}
 
-	if !shouldEncrypt && expiresIn == 0 {
-		blob, err := json.Marshal(proxyLinkData{
-			User:    user + ":" + password,
-			Value:   link,
-			Headers: headers,
-			TunT:    tunnelType,
-		})
+	var encLink string
+	var encFormat string
+
+	if shouldEncrypt {
+		encryptedLink, err := core.Encrypt(password, linkBlob)
 		if err != nil {
 			return "", err
 		}
-		encodedToken = "base64." + util.Base64EncodeByte(blob)
+		encLink = encryptedLink
+		encFormat = core.EncryptionFormat
 	} else {
-		linkBlob := link
-		if headers != nil {
-			for k, v := range headers {
-				linkBlob += "\n" + k + ": " + v
-			}
-		}
+		encLink = util.Base64Encode(linkBlob)
+		encFormat = "base64"
+	}
 
-		var encLink string
-		var encFormat string
-
-		if shouldEncrypt {
-			encryptedLink, err := core.Encrypt(password, linkBlob)
-			if err != nil {
-				return "", err
-			}
-			encLink = encryptedLink
-			encFormat = core.EncryptionFormat
-		} else {
-			encLink = util.Base64Encode(linkBlob)
-			encFormat = "base64"
-		}
-
-		claims := core.JWTClaims[proxyLinkTokenData]{
-			RegisteredClaims: jwt.RegisteredClaims{
-				Issuer:  "stremthru",
-				Subject: user,
-			},
-			Data: &proxyLinkTokenData{
-				EncLink:    encLink,
-				EncFormat:  encFormat,
-				TunnelType: tunnelType,
-			},
-		}
-		if expiresIn != 0 {
-			claims.RegisteredClaims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(expiresIn))
-		}
-		token, err := core.CreateJWT(password, claims)
-		if err != nil {
-			return "", err
-		}
-		encodedToken = token
+	claims := core.JWTClaims[proxyLinkTokenData]{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:  "stremthru",
+			Subject: user,
+		},
+		Data: &proxyLinkTokenData{
+			EncLink:    encLink,
+			EncFormat:  encFormat,
+			TunnelType: tunnelType,
+		},
+	}
+	if expiresIn != 0 {
+		claims.RegisteredClaims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(expiresIn))
+	}
+	encodedToken, err := core.CreateJWT(password, claims)
+	if err != nil {
+		return "", err
 	}
 
 	if filename == "" {
@@ -211,7 +195,7 @@ func CreateProxyLink(r *http.Request, link string, headers map[string]string, tu
 		pLink = ExtractRequestBaseURL(r).JoinPath("/v0/proxy", encodedToken)
 	case strings.IndexByte(filename, '%') == -1:
 		// same as joining the filename after the token, because the token
-		// (base64 or JWT) has no '%' and no '.' or '..' path segment
+		// is a JWT and has no '%' and no '.' or '..' path segment
 		pLink = ExtractRequestBaseURL(r).JoinPath("/v0/proxy", encodedToken, filename)
 	default:
 		// an invalid escape in filename makes its JoinPath a no-op
@@ -286,6 +270,7 @@ func UnwrapProxyLinkToken(encodedToken string) (user string, link string, header
 	}
 
 	var expiresAt *jwt.NumericDate
+	// no longer issued, still accepted for existing links
 	if encodedBlob, ok := strings.CutPrefix(encodedToken, "base64."); ok {
 		blob, err := util.Base64DecodeToByte(encodedBlob)
 		if err != nil {
