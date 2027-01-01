@@ -20,6 +20,7 @@ import (
 	"github.com/MunifTanjim/stremthru/store/debrider"
 	"github.com/MunifTanjim/stremthru/store/debridlink"
 	"github.com/MunifTanjim/stremthru/store/easydebrid"
+	"github.com/MunifTanjim/stremthru/store/highway"
 	"github.com/MunifTanjim/stremthru/store/offcloud"
 	"github.com/MunifTanjim/stremthru/store/pikpak"
 	"github.com/MunifTanjim/stremthru/store/premiumize"
@@ -44,6 +45,10 @@ var dlStore = debridlink.NewStoreClient(&debridlink.StoreClientConfig{
 })
 var edStore = easydebrid.NewStoreClient(&easydebrid.StoreClientConfig{
 	HTTPClient: config.GetHTTPClient(config.StoreTunnel.GetTypeForAPI("easydebrid")),
+	UserAgent:  config.StoreClientUserAgent,
+})
+var hwStore = highway.NewStoreClient(&highway.StoreClientConfig{
+	HTTPClient: config.GetHTTPClient(config.StoreTunnel.GetTypeForAPI("highway")),
 	UserAgent:  config.StoreClientUserAgent,
 })
 var pmStore = premiumize.NewStoreClient(&premiumize.StoreClientConfig{
@@ -82,6 +87,8 @@ func GetStore(name string) store.Store {
 		return dlStore
 	case store.StoreNameEasyDebrid:
 		return edStore
+	case store.StoreNameHighWay:
+		return hwStore
 	case store.StoreNameOffcloud:
 		return ocStore
 	case store.StoreNamePikPak:
@@ -111,6 +118,8 @@ func GetStoreByCode(code string) store.Store {
 		return dlStore
 	case store.StoreCodeEasyDebrid:
 		return edStore
+	case store.StoreCodeHighWay:
+		return hwStore
 	case store.StoreCodeOffcloud:
 		return ocStore
 	case store.StoreCodePikPak:
