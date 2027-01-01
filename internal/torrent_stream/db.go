@@ -143,6 +143,49 @@ func _hasActualPath(f store.MagnetFile) bool {
 	return strings.HasPrefix(f.Path, "/")
 }
 
+// Stores report a file with or without the torrent's root folder, which leaves
+// two rows for it. Merge the root folder variant into the other one. Rows must
+// also agree on size and come from different sources, so that files which really
+// exist at both levels of a torrent are kept.
+func mergeRootFolderVariants(files []store.MagnetFile) []store.MagnetFile {
+	idxByPath := make(map[string]int, len(files))
+	for i := range files {
+		idxByPath[files[i].Path] = i
+	}
+
+	isVariant := make([]bool, len(files))
+	for i := range files {
+		f := &files[i]
+		path, rootFolder := util.RemoveRootFolderFromPath(f.Path)
+		if rootFolder == "" {
+			continue
+		}
+		j, ok := idxByPath[path]
+		if !ok || files[j].Size != f.Size || files[j].Source == f.Source {
+			continue
+		}
+		target := &files[j]
+		if target.Idx == -1 {
+			target.Idx = f.Idx
+		}
+		if target.VideoHash == "" {
+			target.VideoHash = f.VideoHash
+		}
+		if target.MediaInfo == nil {
+			target.MediaInfo = f.MediaInfo
+		}
+		isVariant[i] = true
+	}
+
+	result := files[:0]
+	for i := range files {
+		if !isVariant[i] {
+			result = append(result, files[i])
+		}
+	}
+	return result
+}
+
 func (arr Files) ToStoreMagnetFiles(hash string) []store.MagnetFile {
 	files := make([]store.MagnetFile, len(arr))
 	hasActualPath := false
@@ -170,7 +213,7 @@ func (arr Files) ToStoreMagnetFiles(hash string) []store.MagnetFile {
 		files = util.FilterSlice(files, _hasActualPath)
 		cleanupFilesWithNameAsPath(hash, arr)
 	}
-	return files
+	return mergeRootFolderVariants(files)
 }
 
 const TableName = "torrent_stream"
