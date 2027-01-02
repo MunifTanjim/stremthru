@@ -186,12 +186,12 @@ func InitSyncDMMHashlistWorker(conf *WorkerConfig) *Worker {
 		return nil
 	}
 
-	processHashlistFile := func(w *Worker, filename string, hashSeen *cache.LRUCache[struct{}], totalCount int) (int, error) {
+	processHashlistFile := func(w *Worker, filename string, processedIds map[string]struct{}, processedIdsErr error, hashSeen *cache.LRUCache[struct{}], totalCount int) (int, error) {
 		id := strings.TrimSuffix(filename, ".html")
 
-		if exists, err := dmm_hashlist.Exists(id); err != nil {
-			return totalCount, Error{"failed to check if hashlist already processed", err}
-		} else if exists {
+		if processedIdsErr != nil {
+			return totalCount, Error{"failed to check if hashlist already processed", processedIdsErr}
+		} else if _, exists := processedIds[id]; exists {
 			w.Log.Debug("hashlist already processed", "id", id)
 			return totalCount, nil
 		}
@@ -272,12 +272,14 @@ func InitSyncDMMHashlistWorker(conf *WorkerConfig) *Worker {
 			return err
 		}
 
+		processedIds, processedIdsErr := dmm_hashlist.ListIds()
+
 		totalCount := 0
 		for _, filename := range files {
 			if !dmmHashlistFilenameRegex.MatchString(filename) {
 				continue
 			}
-			newTotalCount, err := processHashlistFile(w, filename, hashSeenLru, totalCount)
+			newTotalCount, err := processHashlistFile(w, filename, processedIds, processedIdsErr, hashSeenLru, totalCount)
 			if err != nil {
 				w.Log.Error("failed to process hashlist", "filename", filename, "error", err)
 				continue

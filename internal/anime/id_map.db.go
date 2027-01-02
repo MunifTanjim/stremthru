@@ -564,16 +564,24 @@ func tryBulkRecordIdMaps(items []AnimeIdMap, anchorColumnName string) error {
 	query.WriteString(query_bulk_record_id_maps_on_conflict_before_column)
 	query.WriteString(anchorColumnName)
 	query.WriteString(query_bulk_record_id_maps_on_conflict_after_column)
-	for columnName, setColumnValue := range query_bulk_record_id_maps_on_conflict_set_by_column {
-		if columnName == anchorColumnName {
+	writeBulkRecordIdMapsOnConflictSet(&query, anchorColumnName)
+
+	_, err := db.Exec(query.String(), args...)
+	return err
+}
+
+// writeBulkRecordIdMapsOnConflictSet writes the SET assignments of the id
+// columns other than the anchor, in IdMapColumns order, so the query text is
+// the same on every call.
+func writeBulkRecordIdMapsOnConflictSet(query *strings.Builder, anchorColumnName string) {
+	for _, columnName := range IdMapColumns {
+		setColumnValue, ok := query_bulk_record_id_maps_on_conflict_set_by_column[columnName]
+		if !ok || columnName == anchorColumnName {
 			continue
 		}
 		query.WriteString(", ")
 		query.WriteString(setColumnValue)
 	}
-
-	_, err := db.Exec(query.String(), args...)
-	return err
 }
 
 var query_get_id_by_anchor_id_before_cond = fmt.Sprintf(
