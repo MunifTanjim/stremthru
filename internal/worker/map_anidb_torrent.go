@@ -776,14 +776,20 @@ func InitMapAniDBTorrentWorker(conf *WorkerConfig) *Worker {
 			}
 
 			var errs []error
+			var errsMu sync.Mutex
+			appendErr := func(err error) {
+				errsMu.Lock()
+				errs = append(errs, err)
+				errsMu.Unlock()
+			}
 			var wg sync.WaitGroup
 			for cHashes := range slices.Chunk(hashes, chunk_size) {
 				wg.Go(func() {
 					panicHints := []string{}
 					defer func() {
 						if perr, stack := util.HandlePanic(recover(), true); perr != nil {
-							err = perr
-							log.Error("failed processing chunked hashes", "error", err, "stack", stack, "hints", strings.Join(panicHints, "\n"))
+							appendErr(perr)
+							log.Error("failed processing chunked hashes", "error", perr, "stack", stack, "hints", strings.Join(panicHints, "\n"))
 						}
 					}()
 
@@ -791,7 +797,7 @@ func InitMapAniDBTorrentWorker(conf *WorkerConfig) *Worker {
 					tInfoByHash, err := torrent_info.GetByHashes(cHashes)
 					if err != nil {
 						log.Error("failed to get torrent info", "error", err)
-						errs = append(errs, fmt.Errorf("failed to get torrent info: %w", err))
+						appendErr(fmt.Errorf("failed to get torrent info: %w", err))
 						return
 					}
 					for hash, tInfo := range tInfoByHash {
@@ -814,7 +820,7 @@ func InitMapAniDBTorrentWorker(conf *WorkerConfig) *Worker {
 							}
 							if err != nil {
 								log.Error(message, append([]any{"error", err}, args...)...)
-								errs = append(errs, fmt.Errorf("%s: %w", message, err))
+								appendErr(fmt.Errorf("%s: %w", message, err))
 							} else {
 								log.Debug(message, args...)
 							}
@@ -826,7 +832,7 @@ func InitMapAniDBTorrentWorker(conf *WorkerConfig) *Worker {
 
 					if err := anidb.UpsertTorrents(items); err != nil {
 						log.Error("failed to map anidb torrent", "error", err)
-						errs = append(errs, fmt.Errorf("failed to map anidb torrent: %w", err))
+						appendErr(fmt.Errorf("failed to map anidb torrent: %w", err))
 						return
 					}
 

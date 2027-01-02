@@ -3,6 +3,7 @@ package worker
 import (
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MunifTanjim/stremthru/internal/db"
@@ -84,6 +85,8 @@ func InitMapIMDBTorrentWorker(conf *WorkerConfig) *Worker {
 				return err
 			}
 
+			var mappedCount atomic.Int64
+
 			var wg sync.WaitGroup
 			for cHashes := range slices.Chunk(hashes, chunk_size) {
 				wg.Go(func() {
@@ -119,6 +122,7 @@ func InitMapIMDBTorrentWorker(conf *WorkerConfig) *Worker {
 					}
 					torrent_info.SetMissingCategory(hashesByCategory)
 
+					mappedCount.Add(int64(len(items)))
 					w.Log.Info("mapped imdb torrent", "count", len(items))
 				})
 			}
@@ -129,6 +133,13 @@ func InitMapIMDBTorrentWorker(conf *WorkerConfig) *Worker {
 			w.Log.Info("processed torrents", "totalCount", totalCount)
 
 			if count < batch_size {
+				break
+			}
+
+			// a hash leaves the unmapped set only once mapped, so a full batch
+			// without any mapped hash would be fetched again forever.
+			if mappedCount.Load() == 0 {
+				w.Log.Warn("no torrent mapped in full batch, stopping", "count", count)
 				break
 			}
 
