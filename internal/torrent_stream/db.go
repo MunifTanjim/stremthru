@@ -394,15 +394,14 @@ func GetFilesByHashes(hashes []string) (map[string]Files, error) {
 	}
 
 	var missedHashes []string
-	for _, hash := range hashes {
-		var cached Files
-		if filesByHashCache.Get(hash, &cached) {
+	filesByHashCache.GetMany(hashes, func(i int, cached Files, found bool) {
+		if found {
 			readCacheHitCount.Add(1)
-			byHash[hash] = cached
+			byHash[hashes[i]] = cached
 		} else {
-			missedHashes = append(missedHashes, hash)
+			missedHashes = append(missedHashes, hashes[i])
 		}
-	}
+	})
 
 	if len(missedHashes) == 0 {
 		return byHash, nil
