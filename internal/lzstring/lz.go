@@ -2,8 +2,6 @@ package lzstring
 
 import (
 	"errors"
-	"math"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -22,14 +20,21 @@ var baseValueByChar = func() (m [256]int) {
 	return m
 }()
 
+// span is a dictionary entry. Every entry is a run of the output, so it is kept
+// as offsets into the output instead of a string of its own.
+type span struct {
+	start, end int
+}
+
 type dataStruct struct {
 	input      string
 	val        int
 	position   int
 	index      int
-	dictionary []string
-	enlargeIn  float64
+	dictionary []span
+	enlargeIn  int
 	numBits    int
+	out        []byte
 }
 
 func getBaseValue(char byte) int {
@@ -59,42 +64,51 @@ func readBits(nb int, data *dataStruct) int {
 	return result
 }
 
-func appendValue(data *dataStruct, str string) {
-	data.dictionary = append(data.dictionary, str)
+func appendValue(data *dataStruct, s span) {
+	data.dictionary = append(data.dictionary, s)
 	data.enlargeIn -= 1
 	if data.enlargeIn == 0 {
-		data.enlargeIn = math.Pow(2, float64(data.numBits))
+		data.enlargeIn = 1 << data.numBits
 		data.numBits += 1
 	}
 }
 
-func getString(last string, data *dataStruct) (string, bool, error) {
+// writeString reads the next string and appends it to the output. It returns
+// the span of the string in the output.
+func writeString(last span, data *dataStruct) (span, bool, error) {
+	start := len(data.out)
 	c := readBits(data.numBits, data)
 	switch c {
-	case 0:
-		str := string(rune(readBits(8, data)))
-		appendValue(data, str)
-		return str, false, nil
-	case 1:
-		str := string(rune(readBits(16, data)))
-		appendValue(data, str)
-		return str, false, nil
+	case 0, 1:
+		nb := 8
+		if c == 1 {
+			nb = 16
+		}
+		data.out = utf8.AppendRune(data.out, rune(readBits(nb, data)))
+		s := span{start, len(data.out)}
+		appendValue(data, s)
+		return s, false, nil
 	case 2:
-		return "", true, nil
+		return span{}, true, nil
 	}
 	if c < len(data.dictionary) {
-		return data.dictionary[c], false, nil
+		s := data.dictionary[c]
+		data.out = append(data.out, data.out[s.start:s.end]...)
+		return span{start, len(data.out)}, false, nil
 	}
 	if c == len(data.dictionary) {
-		return concatWithFirstRune(last, last), false, nil
+		// last followed by its own first rune
+		data.out = append(data.out, data.out[last.start:last.end]...)
+		data.out = utf8.AppendRune(data.out, firstRune(data.out[last.start:last.end]))
+		return span{start, len(data.out)}, false, nil
 	}
-	return "", false, errors.New("Bad character encoding.")
+	return span{}, false, errors.New("Bad character encoding.")
 }
 
-// Need to handle UTF-8, so we need to use rune to concatenate
-func concatWithFirstRune(str string, getFirstRune string) string {
-	r, _ := utf8.DecodeRuneInString(getFirstRune)
-	return str + string(r)
+// firstRune is U+FFFD for an empty string.
+func firstRune(b []byte) rune {
+	r, _ := utf8.DecodeRune(b)
+	return r
 }
 
 func DecompressFromEncodedUriComponent(input string) (string, error) {
@@ -102,24 +116,34 @@ func DecompressFromEncodedUriComponent(input string) (string, error) {
 		return "", errors.New("input empty")
 	}
 
-	data := dataStruct{input, getBaseValue(input[0]), 32, 1, []string{"0", "1", "2"}, 5, 2}
-
-	var r strings.Builder
-	result, isEnd, err := getString("", &data)
-	r.WriteString(result)
-	if err != nil || isEnd {
-		return r.String(), err
+	// Sized from typical lz-string ratios: about 0.5-0.7 dictionary entries per
+	// input char, and 2-4 output bytes per input char.
+	data := dataStruct{
+		input:      input,
+		val:        getBaseValue(input[0]),
+		position:   32,
+		index:      1,
+		dictionary: make([]span, 3, 3+len(input)*3/4),
+		enlargeIn:  5,
+		numBits:    2,
+		out:        make([]byte, 0, 4*len(input)),
 	}
-	last := result
+
+	last, isEnd, err := writeString(span{}, &data)
+	if err != nil || isEnd {
+		return string(data.out), err
+	}
 	data.numBits += 1
 	for data.index <= len(data.input) {
-		str, isEnd, err := getString(last, &data)
+		str, isEnd, err := writeString(last, &data)
 		if err != nil || isEnd {
-			return r.String(), err
+			return string(data.out), err
 		}
 
-		r.WriteString(str)
-		appendValue(&data, concatWithFirstRune(last, str))
+		// last followed by the first rune of str. The output is valid UTF-8,
+		// so that rune is the bytes right after last.
+		_, size := utf8.DecodeRune(data.out[str.start:str.end])
+		appendValue(&data, span{last.start, str.start + size})
 		last = str
 	}
 

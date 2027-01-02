@@ -31,6 +31,9 @@ type SimpleTSVDatasetConfig[T any] struct {
 	Writer         *DatasetWriter[T]
 }
 
+// maxSimpleTSVLineSize is the longest line a reader accepts.
+const maxSimpleTSVLineSize = 16 * 1024 * 1024
+
 func NewSimpleTSVDataset[T any](conf *SimpleTSVDatasetConfig[T]) *SimpleTSVDataset[T] {
 	ds := SimpleTSVDataset[T]{
 		Dataset:          NewDataset((*DatasetConfig)(&conf.DatasetConfig)),
@@ -44,8 +47,15 @@ func NewSimpleTSVDataset[T any](conf *SimpleTSVDatasetConfig[T]) *SimpleTSVDatas
 	return &ds
 }
 
-func (ds *SimpleTSVDataset[T]) newReader(file *os.File) *bufio.Scanner {
-	r := bufio.NewScanner(file)
+// simpleTSVReader reads rows into one record slice, reused for every row.
+type simpleTSVReader struct {
+	*bufio.Scanner
+	record []string
+}
+
+func (ds *SimpleTSVDataset[T]) newReader(file *os.File) *simpleTSVReader {
+	r := &simpleTSVReader{Scanner: bufio.NewScanner(file)}
+	r.Buffer(nil, maxSimpleTSVLineSize)
 	if ds.has_headers {
 		headers := ds.nextRow(r)
 		if !ds.is_valid_headers(headers) {
@@ -57,12 +67,27 @@ func (ds *SimpleTSVDataset[T]) newReader(file *os.File) *bufio.Scanner {
 	return r
 }
 
-func (ds *SimpleTSVDataset[T]) nextRow(r *bufio.Scanner) []string {
+// splitTSVLine appends the fields of line to record, like strings.Split(line, "\t").
+func splitTSVLine(record []string, line string) []string {
+	for {
+		i := strings.IndexByte(line, '\t')
+		if i < 0 {
+			return append(record, line)
+		}
+		record = append(record, line[:i])
+		line = line[i+1:]
+	}
+}
+
+// nextRow returns the next row. The slice is reused by the next call on the
+// same reader.
+func (ds *SimpleTSVDataset[T]) nextRow(r *simpleTSVReader) []string {
 	for {
 		if r.Scan() {
 			ds.current_line++
 			line := r.Text()
-			record := strings.Split(line, "\t")
+			r.record = splitTSVLine(r.record[:0], line)
+			record := r.record
 			if ds.column_count == 0 {
 				ds.column_count = len(record)
 			}
@@ -81,7 +106,7 @@ func (ds *SimpleTSVDataset[T]) nextRow(r *bufio.Scanner) []string {
 	}
 }
 
-func (ds SimpleTSVDataset[T]) allRows(r *bufio.Scanner) iter.Seq[[]string] {
+func (ds SimpleTSVDataset[T]) allRows(r *simpleTSVReader) iter.Seq[[]string] {
 	return func(yield func([]string) bool) {
 		for {
 			if row := ds.nextRow(r); row == nil || !yield(row) {
@@ -91,7 +116,7 @@ func (ds SimpleTSVDataset[T]) allRows(r *bufio.Scanner) iter.Seq[[]string] {
 	}
 }
 
-func (ds SimpleTSVDataset[T]) diffRows(oldR, newR *bufio.Scanner) iter.Seq[[]string] {
+func (ds SimpleTSVDataset[T]) diffRows(oldR, newR *simpleTSVReader) iter.Seq[[]string] {
 	return func(yield func([]string) bool) {
 		oldRec := ds.nextRow(oldR)
 		newRec := ds.nextRow(newR)
@@ -162,6 +187,10 @@ func (ds *SimpleTSVDataset[T]) processAll() error {
 		}
 	}
 
+	if err := r.Err(); err != nil {
+		return aError{"failed to read file", err}
+	}
+
 	return ds.w.Done()
 }
 
@@ -184,10 +213,11 @@ func (ds *SimpleTSVDataset[T]) processDiff() error {
 
 	lastR := ds.newReader(lastFile)
 	if lastR == nil {
+		// without the last file, the next run imports the new file whole
 		if err := os.RemoveAll(lastFilePath); err != nil {
 			ds.log.Error("failed to remove last file with invalid headers", "error", err)
-			return errors.New("failed to create reader for last file")
 		}
+		return errors.New("failed to create reader for last file")
 	}
 	newR := ds.newReader(newFile)
 	if newR == nil {
@@ -203,6 +233,14 @@ func (ds *SimpleTSVDataset[T]) processDiff() error {
 		if err != nil {
 			return err
 		}
+	}
+
+	if err := newR.Err(); err != nil {
+		return aError{"failed to read new file", err}
+	}
+	if err := lastR.Err(); err != nil {
+		// the rows after it are taken as added, so the diff is still complete
+		ds.log.Warn("failed to read last file", "error", err)
 	}
 
 	return ds.w.Done()

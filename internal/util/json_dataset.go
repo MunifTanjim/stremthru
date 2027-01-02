@@ -97,17 +97,6 @@ func (r *JSONDatasetReader[T]) NextItem() *T {
 	}
 }
 
-func (ds JSONDataset[T]) allItems(r *JSONDatasetReader[T]) iter.Seq[*T] {
-	return func(yield func(*T) bool) {
-		defer r.seq_stop()
-		for {
-			if item := r.NextItem(); item == nil || !yield(item) {
-				return
-			}
-		}
-	}
-}
-
 func (ds JSONDataset[T]) diffItems(oldR, newR *JSONDatasetReader[T]) iter.Seq[*T] {
 	return func(yield func(*T) bool) {
 		defer oldR.seq_stop()
@@ -165,15 +154,21 @@ func (ds JSONDataset[T]) processAll() error {
 		return aError{"failed to open file", err}
 	}
 
-	r := ds.NewReader(blob)
-	if r == nil {
+	// One reader needs no pull iterator: range over the sequence directly.
+	seq, err := ds.get_seq(blob)
+	if err != nil {
+		ds.log.Error("failed to get sequence from blob", "error", err)
 		if err := os.RemoveAll(filePath); err != nil {
 			ds.log.Error("failed to remove file", "error", err)
 		}
 		return errors.New("failed to create reader")
 	}
 
-	for item := range ds.allItems(r) {
+	for item := range seq {
+		if ds.get_item_key(item) == "" {
+			ds.log.Debug("item key is missing, skipping", "item", item)
+			continue
+		}
 		if err := ds.w.Write(item); err != nil {
 			return err
 		}
