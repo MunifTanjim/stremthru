@@ -154,7 +154,9 @@ func GetTVDBIdsForIMDBIds(imdbIds []string) (map[string]string, error) {
 		}
 	}
 
-	go util.LogError(log, meta.SetIdMaps(newIdMaps, meta.IdProviderIMDB), "failed to set id maps")
+	go func() {
+		util.LogError(log, meta.SetIdMaps(newIdMaps, meta.IdProviderIMDB), "failed to set id maps")
+	}()
 
 	return tvdbIdByImdbId, nil
 }

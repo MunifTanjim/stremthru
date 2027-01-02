@@ -27,6 +27,7 @@ import (
 var lazyPullTorz = config.Stremio.Torz.LazyPull
 
 func (ud UserData) fetchStream(ctx *Ctx, r *http.Request, rType, id string) (*stremio.StreamHandlerResponse, error) {
+	ud.loadTransformers(r)
 	log := ctx.Log
 
 	filter, filter_err := ud.GetFilter()

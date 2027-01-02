@@ -116,7 +116,9 @@ func getIMDBMetaFromMDBList(imdbIds []string, mdblistAPIKey string) (map[string]
 		byId[m.TId] = m
 	}
 
-	go util.LogError(log, meta.SetIdMaps(newIdMaps, meta.IdProviderIMDB), "failed to set id maps")
+	// Synchronous: handleCatalog may look these ids up again (tmdb/tvdb
+	// meta ids) in the same request.
+	util.LogError(log, meta.SetIdMaps(newIdMaps, meta.IdProviderIMDB), "failed to set id maps")
 	if err = imdb_title.UpsertMetas(newMetas); err != nil {
 		return nil, err
 	}
@@ -208,7 +210,9 @@ func getIMDBIdsForTMDBIds(tokenId string, tmdbMovieIds, tmdbShowIds []string) (m
 			})
 		}
 
-		go util.LogError(log, meta.SetIdMaps(newIdMaps, meta.IdProviderIMDB), "failed to set id maps")
+		// Synchronous: handleCatalog may look these ids up again (tvdb meta
+		// ids) in the same request.
+		util.LogError(log, meta.SetIdMaps(newIdMaps, meta.IdProviderIMDB), "failed to set id maps")
 	}
 
 	return movieImdbIdByTmdbId, showImdbIdByTmdbId, nil
@@ -310,7 +314,9 @@ func getTMDBIdsForIMDBIds(tokenId string, imdbIds []string) (map[string]string, 
 		}
 	}
 
-	go util.LogError(log, meta.SetIdMaps(newIdMaps, meta.IdProviderIMDB), "failed to set id maps")
+	go func() {
+		util.LogError(log, meta.SetIdMaps(newIdMaps, meta.IdProviderIMDB), "failed to set id maps")
+	}()
 	go func() {
 		err := tmdb.UpsertItems(db.GetDB(), tmdbItems)
 		if err != nil {
@@ -324,6 +330,34 @@ func getTMDBIdsForIMDBIds(tokenId string, imdbIds []string) (map[string]string, 
 type catalogItem struct {
 	stremio.MetaPreview
 	item any
+}
+
+const catalogPageSize = 100
+
+// catalogPage picks the items of the requested catalog page while a list is
+// walked, so previews are only built for the items on the page.
+type catalogPage struct {
+	genre      string
+	start, end int
+	matched    int
+}
+
+func newCatalogPage(extra *ExtraData) catalogPage {
+	start := max(extra.Skip, 0)
+	return catalogPage{genre: extra.Genre, start: start, end: start + catalogPageSize}
+}
+
+// include reports whether the next list item belongs to the page. genres is
+// only called to filter by genre; a nil genres matches no genre.
+func (p *catalogPage) include(genres func() []string) bool {
+	if p.matched >= p.end {
+		return false
+	}
+	if p.genre != "" && (genres == nil || !slices.Contains(genres(), p.genre)) {
+		return false
+	}
+	p.matched++
+	return p.matched > p.start
 }
 
 func handleCatalog(w http.ResponseWriter, r *http.Request) {
@@ -352,6 +386,9 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 		posterBaseUrl = "https://api.top-streaming.stream/" + ud.TopPostersAPIKey + "/imdb/poster-default/"
 	}
 
+	extra := getExtra(r)
+	page := newCatalogPage(extra)
+
 	catalogItems := []catalogItem{}
 	switch service {
 	case "anilist":
@@ -363,6 +400,9 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 
 		for i := range list.Medias {
 			media := &list.Medias[i]
+			if !page.include(func() []string { return media.Genres }) {
+				continue
+			}
 
 			meta := stremio.MetaPreview{
 				Type:        stremio.ContentType(media.Type.ToSimple()),
@@ -389,6 +429,9 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 
 		for i := range list.Items {
 			item := &list.Items[i]
+			if !page.include(item.GenreNames) {
+				continue
+			}
 			meta := stremio.MetaPreview{
 				Type:        stremio.ContentTypeMovie,
 				Name:        item.Name,
@@ -409,6 +452,9 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 
 		for i := range list.Items {
 			item := &list.Items[i]
+			if !page.include(item.GenreNames) {
+				continue
+			}
 
 			poster := item.Poster
 			if posterBaseUrl != "" {
@@ -437,6 +483,9 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 
 		for i := range list.Items {
 			item := &list.Items[i]
+			if item.Type != tmdb.MediaTypeMovie && item.Type != tmdb.MediaTypeTVShow || !page.include(item.GenreNames) {
+				continue
+			}
 			meta := stremio.MetaPreview{
 				Name:        item.Title,
 				Description: item.Overview,
@@ -457,8 +506,6 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 				if ud.MetaIdSeries == "tmdb" {
 					meta.Id = "tmdb:" + strconv.Itoa(item.Id)
 				}
-			default:
-				continue
 			}
 			catalogItems = append(catalogItems, catalogItem{meta, item})
 		}
@@ -487,6 +534,9 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 				}
 				itemType = stremio.ContentTypeSeries
 			default:
+				continue
+			}
+			if !page.include(item.GenreNames) {
 				continue
 			}
 			meta := stremio.MetaPreview{
@@ -526,6 +576,9 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 
 		for i := range list.Items {
 			item := &list.Items[i]
+			if !page.include(nil) {
+				continue
+			}
 			meta := stremio.MetaPreview{
 				Type:        stremio.ContentTypeSeries,
 				Name:        item.Name,
@@ -547,6 +600,9 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 
 		for i := range list.Items {
 			item := &list.Items[i]
+			if item.Type != tvdb.TVDBItemTypeMovie && item.Type != tvdb.TVDBItemTypeSeries || !page.include(item.GenreNames) {
+				continue
+			}
 			meta := stremio.MetaPreview{
 				Name:        item.Name,
 				Description: item.Overview,
@@ -575,9 +631,6 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 						})
 					}
 				}
-
-			default:
-				continue
 			}
 			catalogItems = append(catalogItems, catalogItem{meta, item})
 		}
@@ -586,23 +639,6 @@ func handleCatalog(w http.ResponseWriter, r *http.Request) {
 		shared.ErrorBadRequest(r, "invalid id").Send(w, r)
 		return
 	}
-
-	extra := getExtra(r)
-
-	if extra.Genre != "" {
-		filteredItems := []catalogItem{}
-		for i := range catalogItems {
-			item := &catalogItems[i]
-			if slices.Contains(item.Genres, extra.Genre) {
-				filteredItems = append(filteredItems, *item)
-			}
-		}
-		catalogItems = filteredItems
-	}
-
-	limit := 100
-	totalItems := len(catalogItems)
-	catalogItems = catalogItems[min(extra.Skip, totalItems):min(extra.Skip+limit, totalItems)]
 
 	items := []stremio.MetaPreview{}
 
